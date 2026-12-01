@@ -4,7 +4,8 @@
  *
  * 两种形态：根节点平铺 `{ type, ...fields }`；组合器子项包一层 `{ type, conditions }`。
  * 本组件只处理平铺节点形态，子项编解码由父级在 list 上完成。
- * 12 种类型分状态 / 事实 / 组合三组；组合器嵌套上限 8 层；切类型旧字段进只读块，不静默删除。
+ * 12 种内置类型分状态 / 事实 / 组合三组，另加 additive 的 `judgment` 判定叶；
+ * 组合器嵌套上限 8 层；切类型旧字段进只读块，不静默删除。
  * 子项的删除 / 复制 / 移动通过函数 props 下发（递归组件的事件类型在 vue-tsc 下不可靠）。
  */
 import { computed } from 'vue'
@@ -19,9 +20,15 @@ import {
   type RuleFieldDef,
 } from '../../../../core/schema/catalog/behaviorRules.ts'
 import type { BehaviorRefs } from '../../../../core/schema/catalog/behaviorRules.ts'
+import type { JudgmentCatalog } from '../../../../core/schema/types.ts'
 import { legacyConditionKeys } from '../../../../features/behavior/ruleConditions.ts'
+import {
+  JUDGMENT_TYPE,
+  judgmentDataOf,
+} from '../../../../features/behavior/judgment.ts'
 import { asObject, combinationList, childToNode, nodeToChild, type FieldKind } from '../shared/fields.ts'
 import FieldInput from '../shared/FieldInput.vue'
+import JudgmentFields from '../../shared/JudgmentFields.vue'
 
 interface NodeActions {
   remove: () => void
@@ -35,6 +42,7 @@ const props = defineProps<{
   refs: BehaviorRefs
   bindingId?: string
   clipId?: string
+  judgments?: readonly JudgmentCatalog[]
   disabled?: boolean
   /** 是否为组合器子项（影响形态提示文案，不改变节点数据形态）。 */
   nested?: boolean
@@ -48,14 +56,22 @@ const emit = defineEmits<{
 
 const type = computed(() => (typeof props.node.type === 'string' ? props.node.type : ''))
 const info = computed(() => (type.value.length > 0 ? conditionTypeInfo(type.value) : undefined))
+const isJudgment = computed(() => type.value === JUDGMENT_TYPE)
 const isCombinator = computed(() => COMBINATOR_CONDITION_TYPES.includes(type.value))
 const legacyKeys = computed(() => legacyConditionKeys(props.node))
+const judgments = computed<readonly JudgmentCatalog[]>(() => props.judgments ?? [])
 
 const groups = computed(() => [
   { label: '状态条件', types: STATE_CONDITION_TYPES },
   { label: '事实条件', types: FACT_CONDITION_TYPES },
+  { label: '判定', types: [JUDGMENT_TYPE] },
   { label: '组合器', types: COMBINATOR_CONDITION_TYPES },
 ])
+
+function typeLabel(option: string): string {
+  if (option === JUDGMENT_TYPE) return '判定'
+  return conditionTypeInfo(option)?.label ?? option
+}
 
 function fieldValue(field: RuleFieldDef): JsonValue | undefined {
   return props.node[field.key]
@@ -136,7 +152,32 @@ function childNode(child: JsonObject): JsonObject {
   return childToNode(child)
 }
 
-const unknownType = computed(() => type.value.length > 0 && info.value === undefined)
+// ── 判定节点 ──────────────────────────────────────────────────────────────────
+
+const judgmentData = computed<JsonObject>(() => judgmentDataOf(props.node).data)
+
+/**
+ * 写回判定 data。合法产物恒为 `{ type:'judgment', conditions:{ id, args? } }`：
+ * 嵌套子项仍交给父级 `nodeToChild` 包一层；根节点直接补 `conditions` 包装，
+ * 平铺旧形态的未知节点键保留，id/args 合并进 conditions。
+ */
+function updateJudgmentData(next: JsonObject): void {
+  if (props.nested === true) {
+    emit('update:node', { ...next, type: JUDGMENT_TYPE })
+    return
+  }
+  const shaped = judgmentDataOf(props.node)
+  if (shaped.wrapped) {
+    emit('update:node', { ...props.node, type: JUDGMENT_TYPE, conditions: next })
+    return
+  }
+  // 平铺旧形态：全部非 type 键就是 data；写回时一次性迁进 conditions 包装（不丢键、不重复）。
+  emit('update:node', { type: JUDGMENT_TYPE, conditions: next })
+}
+
+const unknownType = computed(() =>
+  type.value.length > 0 && !isJudgment.value && info.value === undefined,
+)
 </script>
 
 <template>
@@ -151,7 +192,7 @@ const unknownType = computed(() => type.value.length > 0 && info.value === undef
         <option value="">（未选择条件类型）</option>
         <optgroup v-for="group in groups" :key="group.label" :label="group.label">
           <option v-for="option in group.types" :key="option" :value="option">
-            {{ conditionTypeInfo(option)?.label ?? option }}
+            {{ typeLabel(option) }}
           </option>
         </optgroup>
       </select>
@@ -167,6 +208,18 @@ const unknownType = computed(() => type.value.length > 0 && info.value === undef
     <p v-if="unknownType" class="condition-node__warn">
       未知条件类型：{{ type }}；原文只读，不提供字段编辑。
     </p>
+
+    <template v-else-if="isJudgment">
+      <div class="condition-node__combinator-note">
+        判定节点 · 触发器 / 规则条件树共用；参数为静态值，不接受关键帧。
+      </div>
+      <JudgmentFields
+        :data="judgmentData"
+        :judgments="judgments"
+        :disabled="disabled"
+        @update:data="updateJudgmentData"
+      />
+    </template>
 
     <template v-else-if="info">
       <div v-if="isCombinator" class="condition-node__combinator-note">
@@ -195,6 +248,7 @@ const unknownType = computed(() => type.value.length > 0 && info.value === undef
           :refs="refs"
           :binding-id="bindingId"
           :clip-id="clipId"
+          :judgments="judgments"
           :disabled="disabled"
           :actions="childActions(index)"
           nested

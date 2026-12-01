@@ -11,6 +11,7 @@ import type { JsonObject, Severity } from '../../../core/doc/types.ts'
 import { isJsonObject, isJsonArray } from '../../../core/doc/json.ts'
 import type { ClipListEntry } from '../../../workbench/api/documents.ts'
 import type { BehaviorRefs } from '../../../core/schema/catalog/behaviorRules.ts'
+import type { JudgmentCatalog } from '../../../core/schema/types.ts'
 import type { BehaviorProblem, RecordRef } from '../../../features/behavior/shared.ts'
 import { highestSeverity, recordRefKey } from '../../../features/behavior/shared.ts'
 import { rulesOfRoot, bindingsOfRule, validateRules } from '../../../features/behavior/rules.ts'
@@ -159,6 +160,7 @@ function groupByIndex(problems: readonly BehaviorProblem[]): Map<number, Behavio
 export function buildBehaviorModel(
   root: JsonObject | null,
   clips: readonly ClipListEntry[],
+  judgments?: readonly JudgmentCatalog[],
 ): BehaviorModel {
   const empty: BehaviorModel = {
     refs: { clipIds: new Set(), clipDurations: new Map(), ruleIds: new Set(), bindingIds: new Set() },
@@ -192,7 +194,11 @@ export function buildBehaviorModel(
     const identity = triggerIdentity(node)
     const problems = [
       ...triggerTimingIssues(node),
-      ...validateTriggerConditions(node, { selfScriptId, knownScriptIds: [] }),
+      ...validateTriggerConditions(node, {
+        selfScriptId,
+        knownScriptIds: [],
+        ...(judgments === undefined ? {} : { judgments }),
+      }),
     ]
     const summary = describeSummary({ kind: 'trigger', node, index: node.index })
     return {
@@ -207,7 +213,7 @@ export function buildBehaviorModel(
   })
 
   // ── 规则与绑定 ──────────────────────────────────────────────────────────────
-  const ruleProblems = groupByIndex(validateRules(root, refs))
+  const ruleProblems = groupByIndex(validateRules(root, refs, judgments === undefined ? {} : { judgments }))
   const bindingProblems = groupByIndex(validateBindings(root, refs))
 
   const ruleNodes = rulesOfRoot(root)

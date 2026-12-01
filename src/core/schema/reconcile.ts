@@ -7,9 +7,11 @@
  * `catalogFromSchemaGet` 对未知 / 缺失键宽容：取不到就当空，类型不对就当空，不抛错。
  */
 import type {
+  ClipRegistrationCatalog,
   CurveCapability,
   CurveCatalog,
   CurveParamEntry,
+  JudgmentCatalog,
   DriftEntry,
   DriftKind,
   DriftReport,
@@ -30,8 +32,8 @@ export interface DriftMeta {
 
 type JsonRecord = Record<string, unknown>
 
-/** `SchemaExporter.scriptStructure()` 的四个字段表。 */
-const SCRIPT_FIELD_SECTIONS = ['clips', 'rules', 'rule_bindings', 'paths'] as const
+/** `SchemaExporter.scriptStructure()` 的字段表（含 additive 的 `clip_extensions` / `judgment`）。 */
+const SCRIPT_FIELD_SECTIONS = ['clips', 'rules', 'rule_bindings', 'paths', 'clip_extensions', 'judgment'] as const
 /** 对账的段处理顺序：覆盖全部 `Segment`，逐段独立比对。 */
 const SEGMENT_ORDER: Segment[] = ['meta', 'tracks', 'triggers', 'models', 'curveTypes', 'script_structure']
 
@@ -110,14 +112,20 @@ function entryFromFieldDef(
   return entry
 }
 
-/** `ObjectDef` → `FieldEntry`；只写有值的可选项。 */
-function objectEntryFromDef(type: string, key: string, def: JsonRecord): FieldEntry {
+/** `ObjectDef` → `FieldEntry`；`id` 由段前缀 + 注册作用域 + 路径拼成。 */
+function objectEntryFromDef(
+  segment: Segment,
+  scope: string[],
+  idPrefix: string,
+  key: string,
+  def: JsonRecord,
+): FieldEntry {
   const path = asString(def.path) ?? key
   const state = defaultState(def)
   const entry: FieldEntry = {
-    id: `track.${type}.object.${path}`,
-    segment: 'tracks',
-    scope: [type],
+    id: `${idPrefix}${path}`,
+    segment,
+    scope,
     key: path,
     type: (asString(def.type) ?? 'float') as FieldEntry['type'],
     default: state.value,
@@ -175,6 +183,65 @@ function objectEntryFromDef(type: string, key: string, def: JsonRecord): FieldEn
   return entry
 }
 
+/** 内置轨道 `objects` 的 `ObjectDef` → `FieldEntry`。 */
+function trackObjectEntryFromDef(type: string, key: string, def: JsonRecord): FieldEntry {
+  return objectEntryFromDef('tracks', [type], `track.${type}.object.`, key, def)
+}
+
+type ClipRegistrationContainer = 'clipTypes' | 'extensions'
+
+/**
+ * 片段注册（additive）→ 目录条目。缺键按 kind 推断；未知 kind/scope 原样保留（交给校验诊断），
+ * 不在这里删除注册。
+ */
+function clipRegistrationFromDef(
+  track: string,
+  container: ClipRegistrationContainer,
+  id: string,
+  value: unknown,
+): ClipRegistrationCatalog {
+  const def = asObject(value) ?? {}
+  const objects: FieldEntry[] = []
+  const objectsRecord = asObject(def.objects)
+  if (objectsRecord !== undefined) {
+    const prefix = `track.${track}.${container === 'clipTypes' ? 'clipType' : 'extension'}.${id}.`
+    for (const [key, objectDef] of Object.entries(objectsRecord)) {
+      const objectRecord = asObject(objectDef)
+      if (objectRecord === undefined) {
+        continue
+      }
+      objects.push(objectEntryFromDef('tracks', [track, id], prefix, key, objectRecord))
+    }
+  }
+  const defaultKind = container === 'clipTypes' ? 'clip_type' : 'extension'
+  const defaultScope = container === 'clipTypes' ? 'clip_type' : 'ordinary_clip'
+  return {
+    id: asString(def.id) ?? id,
+    kind: (asString(def.kind) ?? defaultKind) as ClipRegistrationCatalog['kind'],
+    scope: (asString(def.scope) ?? defaultScope) as ClipRegistrationCatalog['scope'],
+    clipType: 'clipType' in def
+      ? (asString(def.clipType) ?? null)
+      : (container === 'clipTypes' ? id : null),
+    objects,
+  }
+}
+
+/** 判定注册（`triggers.judgments.<id>` 的 `ObjectDef` 表）→ 目录条目。 */
+function judgmentFromDef(id: string, value: unknown): JudgmentCatalog {
+  const def = asObject(value)
+  const args: FieldEntry[] = []
+  if (def !== undefined) {
+    for (const [key, argDef] of Object.entries(def)) {
+      const argRecord = asObject(argDef)
+      if (argRecord === undefined) {
+        continue
+      }
+      args.push(objectEntryFromDef('triggers', [id], `trigger.judgment.${id}.`, key, argRecord))
+    }
+  }
+  return { id, args }
+}
+
 function metaFromSchemaGet(value: unknown): FieldEntry[] {
   const record = asObject(value)
   if (record === undefined) {
@@ -197,6 +264,9 @@ function tracksFromSchemaGet(value: unknown): Record<string, TrackCatalog> {
   if (record === undefined) {
     return tracks
   }
+  // playControl 是七轨共用的同一份声明（`TrackSchemas.PLAY_CONTROL`）：键相同就复用同一
+  // `FieldEntry`，否则远端多轨目录会因 `track.playControl.<key>` 重复 id 无法建索引/自检。
+  const sharedPlayControl = new Map<string, FieldEntry>()
   for (const [type, track] of Object.entries(record)) {
     const trackRecord = asObject(track)
     if (trackRecord === undefined) {
@@ -210,7 +280,10 @@ function tracksFromSchemaGet(value: unknown): Record<string, TrackCatalog> {
         if (defRecord === undefined) {
           continue
         }
-        playControl.push(entryFromFieldDef('tracks', [], `track.playControl.${key}`, key, defRecord, false))
+        const shared = sharedPlayControl.get(key)
+          ?? entryFromFieldDef('tracks', [], `track.playControl.${key}`, key, defRecord, false)
+        sharedPlayControl.set(key, shared)
+        playControl.push(shared)
       }
     }
     const objects: FieldEntry[] = []
@@ -221,10 +294,24 @@ function tracksFromSchemaGet(value: unknown): Record<string, TrackCatalog> {
         if (defRecord === undefined) {
           continue
         }
-        objects.push(objectEntryFromDef(type, key, defRecord))
+        objects.push(trackObjectEntryFromDef(type, key, defRecord))
       }
     }
-    tracks[type] = { playControl, objects }
+    const clipTypes: Record<string, ClipRegistrationCatalog> = {}
+    const clipTypesRecord = asObject(trackRecord.clipTypes)
+    if (clipTypesRecord !== undefined) {
+      for (const [id, def] of Object.entries(clipTypesRecord)) {
+        clipTypes[id] = clipRegistrationFromDef(type, 'clipTypes', id, def)
+      }
+    }
+    const extensions: Record<string, ClipRegistrationCatalog> = {}
+    const extensionsRecord = asObject(trackRecord.extensions)
+    if (extensionsRecord !== undefined) {
+      for (const [id, def] of Object.entries(extensionsRecord)) {
+        extensions[id] = clipRegistrationFromDef(type, 'extensions', id, def)
+      }
+    }
+    tracks[type] = { playControl, objects, clipTypes, extensions }
   }
   return tracks
 }
@@ -263,8 +350,15 @@ function triggersFromSchemaGet(value: unknown): TriggerCatalog {
       triggerFields.push(entryFromFieldDef('triggers', [], `trigger.${key}`, key, defRecord, false))
     }
   }
+  const judgments: Record<string, JudgmentCatalog> = {}
+  const judgmentsRecord = asObject(record?.judgments)
+  if (judgmentsRecord !== undefined) {
+    for (const [id, params] of Object.entries(judgmentsRecord)) {
+      judgments[id] = judgmentFromDef(id, params)
+    }
+  }
   const types = asStringArray(record?.types) ?? Object.keys(conditions)
-  return { types, conditions, triggerFields }
+  return { types, conditions, triggerFields, judgments }
 }
 
 function modelsFromSchemaGet(value: unknown): Record<string, ModelCatalog> {
@@ -406,12 +500,62 @@ export function catalogFromSchemaGet(response: unknown, sourceCommit: string): F
   }
 }
 
-/** 对账用的段内条目；`scope` 让同 key 的 playControl / 触发器条件按作用域区分。 */
+/**
+ * 对账用的段内条目；`scope` 让同 key 的 playControl / 触发器条件按作用域区分。
+ *
+ * `registration` / `judgment` 是整条注册的标记条目：注册消失/新增时用它保留完整原数据，
+ * 注册内部的对象仍按字段条目逐条对账。
+ */
 interface SegmentEntry {
   segment: Segment
   scope: string[]
   key: string
   entry: FieldEntry | CurveParamEntry
+  registration?: ClipRegistrationCatalog
+  judgment?: JudgmentCatalog
+}
+
+/** 整条片段注册的标记条目；`key` = 注册 id，`scope` = [轨道类型]。 */
+function registrationMarker(trackType: string, registration: ClipRegistrationCatalog): SegmentEntry {
+  const prefix = registration.kind === 'clip_type' ? 'clipType' : 'extension'
+  return {
+    segment: 'tracks',
+    scope: [trackType],
+    key: registration.id,
+    entry: {
+      id: `track.${trackType}.${prefix}.${registration.id}`,
+      segment: 'tracks',
+      scope: [trackType],
+      key: registration.id,
+      type: 'object',
+      default: null,
+      hasDefault: false,
+      required: false,
+      sourceRef: '',
+    },
+    registration,
+  }
+}
+
+/** 整条判定注册的标记条目；`key` = 判定 id。 */
+function judgmentMarker(judgment: JudgmentCatalog): SegmentEntry {
+  return {
+    segment: 'triggers',
+    scope: [],
+    key: judgment.id,
+    entry: {
+      id: `trigger.judgment.${judgment.id}`,
+      segment: 'triggers',
+      scope: [],
+      key: judgment.id,
+      type: 'object',
+      default: null,
+      hasDefault: false,
+      required: false,
+      sourceRef: '',
+    },
+    judgment,
+  }
 }
 
 /** 把目录拆成「段 → 条目列表」，不复制也不排序目录自身的数组。 */
@@ -427,6 +571,18 @@ function collectSegments(catalog: FieldCatalog): SegmentEntry[] {
     for (const entry of track.objects) {
       out.push({ segment: 'tracks', scope: [type], key: entry.key, entry })
     }
+    for (const registration of Object.values(track.clipTypes ?? {})) {
+      out.push(registrationMarker(type, registration))
+      for (const entry of registration.objects) {
+        out.push({ segment: 'tracks', scope: [type, registration.id], key: entry.key, entry })
+      }
+    }
+    for (const registration of Object.values(track.extensions ?? {})) {
+      out.push(registrationMarker(type, registration))
+      for (const entry of registration.objects) {
+        out.push({ segment: 'tracks', scope: [type, registration.id], key: entry.key, entry })
+      }
+    }
   }
   for (const [type, group] of Object.entries(catalog.triggers.conditions)) {
     for (const entry of group) {
@@ -435,6 +591,12 @@ function collectSegments(catalog: FieldCatalog): SegmentEntry[] {
   }
   for (const entry of catalog.triggers.triggerFields) {
     out.push({ segment: 'triggers', scope: [], key: entry.key, entry })
+  }
+  for (const judgment of Object.values(catalog.triggers.judgments ?? {})) {
+    out.push(judgmentMarker(judgment))
+    for (const entry of judgment.args) {
+      out.push({ segment: 'triggers', scope: [judgment.id], key: entry.key, entry })
+    }
   }
   for (const [type, model] of Object.entries(catalog.models)) {
     for (const entry of model.params) {
@@ -462,8 +624,54 @@ function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
+/** 段内条目的原数据：注册标记给完整注册，字段条目给字段定义。 */
+function segmentPayload(item: SegmentEntry): unknown {
+  return item.registration ?? item.judgment ?? item.entry
+}
+
+/** 整条片段注册的比对：kind → typeChanged，scope/clipType → dependencyChanged。 */
+function compareRegistrations(localItem: SegmentEntry, remoteItem: SegmentEntry): DriftEntry[] {
+  const localRegistration = localItem.registration
+  const remoteRegistration = remoteItem.registration
+  if (localRegistration === undefined || remoteRegistration === undefined) {
+    return []
+  }
+  const drifts: DriftEntry[] = []
+  const push = (kind: DriftKind, localValue: unknown, remoteValue: unknown): void => {
+    drifts.push({
+      segment: 'tracks',
+      scope: [...localItem.scope],
+      key: localItem.key,
+      kind,
+      local: localValue,
+      remote: remoteValue,
+    })
+  }
+  if (localRegistration.kind !== remoteRegistration.kind) {
+    push('typeChanged', localRegistration.kind, remoteRegistration.kind)
+  }
+  if (
+    localRegistration.scope !== remoteRegistration.scope
+    || localRegistration.clipType !== remoteRegistration.clipType
+  ) {
+    push(
+      'dependencyChanged',
+      { scope: localRegistration.scope, clipType: localRegistration.clipType },
+      { scope: remoteRegistration.scope, clipType: remoteRegistration.clipType },
+    )
+  }
+  return drifts
+}
+
 /** 共有键逐项比对；同一键可以同时产生多条不同 kind。 */
 function compareEntries(segment: Segment, localItem: SegmentEntry, remoteItem: SegmentEntry): DriftEntry[] {
+  if (localItem.registration !== undefined || remoteItem.registration !== undefined) {
+    return compareRegistrations(localItem, remoteItem)
+  }
+  // 判定注册的 id 由键保证；参数差异由字段条目逐条报告。
+  if (localItem.judgment !== undefined || remoteItem.judgment !== undefined) {
+    return []
+  }
   const localEntry = localItem.entry
   const remoteEntry = remoteItem.entry
   const drifts: DriftEntry[] = []
@@ -592,7 +800,7 @@ export function diffCatalog(local: FieldCatalog, remote: FieldCatalog, meta: Dri
           scope: [...item.scope],
           key: item.key,
           kind: 'missing',
-          local: item.entry,
+          local: segmentPayload(item),
         }
         if (item.entry.sourceRef !== '') {
           drift.sourceRef = item.entry.sourceRef
@@ -612,7 +820,7 @@ export function diffCatalog(local: FieldCatalog, remote: FieldCatalog, meta: Dri
         scope: [...item.scope],
         key: item.key,
         kind: 'added',
-        remote: item.entry,
+        remote: segmentPayload(item),
       })
     }
   }

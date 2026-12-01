@@ -20,6 +20,7 @@ import {
 
 } from './keys.ts'
 import { readAnimObject, readAnimObjectShape } from './object.ts'
+import { readClipAttachments, declaresAttachmentContent } from './extensions.ts'
 import { isValidObjectPath } from './path.ts'
 import { pushProblem } from './problems.ts'
 import type { AnimObjectShape, JsonObject, JsonValue, LocalProblem } from './types.ts'
@@ -43,6 +44,10 @@ export interface ClipShape {
   loopCount: number
   loopMode: string
   objects: Record<string, AnimObjectShape>
+  /** `clip_type`：已注册片段类型 id（键存在但值非法时为 `undefined`，原文保留）。 */
+  clipType?: string
+  /** `extensions.<id>` 的对象载荷（未知 / 作用域不符的键也保留形状，供只读展示）。 */
+  extensions?: Record<string, Record<string, AnimObjectShape>>
   exit?: JsonObject
 }
 
@@ -244,8 +249,8 @@ export function readClip(raw: JsonValue, ctx: ClipReadContext): ClipReadResult {
       jsonPath: memberPath(ctx.jsonPath, 'objects'),
     })
   } else {
-    if (!ctx.inline && Object.keys(objectsRaw).length === 0) {
-      pushProblem(problems, 'block', 'L09', '独立片段 objects 必须非空', {
+    if (!ctx.inline && Object.keys(objectsRaw).length === 0 && !declaresAttachmentContent(raw)) {
+      pushProblem(problems, 'block', 'L09', '独立片段 objects 必须非空（或声明 clip_type / 非空 extensions）', {
         jsonPath: memberPath(ctx.jsonPath, 'objects'),
       })
     }
@@ -276,6 +281,23 @@ export function readClip(raw: JsonValue, ctx: ClipReadContext): ClipReadResult {
       }
       clip.objects[path] = result.object
     }
+  }
+
+  const attachmentResult = readClipAttachments(raw, {
+    jsonPath: ctx.jsonPath,
+    trackType: ctx.trackType,
+    catalog: ctx.catalog,
+    duration: clip.duration,
+    infinite: clip.duration < 0,
+  })
+  for (const item of attachmentResult.problems) {
+    problems.push(item)
+  }
+  if (attachmentResult.attachments.clipType !== undefined) {
+    clip.clipType = attachmentResult.attachments.clipType
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, 'extensions') || clip.clipType !== undefined) {
+    clip.extensions = attachmentResult.attachments.extensions
   }
 
   if (Object.prototype.hasOwnProperty.call(raw, 'exit')) {

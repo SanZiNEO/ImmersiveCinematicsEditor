@@ -335,6 +335,7 @@ watch(draft, () => {
         :draft="draft"
         :row="row ?? null"
         :script-context="scriptContext"
+        :judgments="scriptContext.judgments ?? []"
       />
       <TriggerTimingSection class="trigger-dialog__section" :draft="draft" :row="row ?? null" :meta="meta" />
       <TriggerRequirementsSection

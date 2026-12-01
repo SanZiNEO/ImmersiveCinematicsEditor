@@ -30,6 +30,7 @@ import { CATALOG_SERVICE, DOCUMENT_SERVICE, SELECTION_SERVICE } from '../../../w
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
 import { usePanelRevision } from '../usePanelRevision.ts'
 import ClipPropertiesHeader from './ClipPropertiesHeader.vue'
+import ClipExtensionsCard from './ClipExtensionsCard.vue'
 import ClipPropertyGroup from './ClipPropertyGroup.vue'
 import ClipPropertyRow from './ClipPropertyRow.vue'
 import BreathInspectorCard from './BreathInspectorCard.vue'
@@ -800,6 +801,12 @@ const bannerComponent = computed<Component | null>(() => {
             :aria-labelledby="pages.length > 1 ? `inspector-tab-${activePage?.key}` : undefined"
             @scroll="onScroll"
           >
+            <ClipExtensionsCard
+              :clip-key="clipKey"
+              :track-type="clipContext.trackType"
+              :playhead="playhead"
+            />
+
             <p v-if="activePage === undefined" class="props-panel__empty">此片段没有可编辑属性。</p>
             <template v-for="group in activePage?.groups" :key="group.key">
               <BreathInspectorCard

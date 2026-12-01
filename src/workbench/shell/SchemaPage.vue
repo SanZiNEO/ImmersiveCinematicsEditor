@@ -2,21 +2,23 @@
 /**
  * Schema 导入与对账页（Issue #1）。
  *
- * 只做四件事：显式选择 / 刷新原始六段 JSON、调用核心 `importSchemaText` 解析、
- * 以工作台注入的本地字段目录为不变基准展示差异、保留上一次成功结果。
- * 不修改本地目录、不改文档、不联网，也不在浏览器宿主里伪造文件访问。
+ * 只做四件事：显式选择 / 刷新原始六段 JSON、交给活动目录会话导入并发布、
+ * 以工作台注入的内置字段目录为不变基准展示差异、保留上一次成功结果。
+ * 不直接改文档、不联网，也不在浏览器宿主里伪造文件访问。
  */
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import type { DriftEntry, DriftKind, FieldCatalog, Segment } from '../../core/schema/types.ts'
 import { computeCatalogHash, sealCatalog } from '../../core/schema/index.ts'
-import { importSchemaText } from '../../core/schema/import.ts'
-import { FIELD_CATALOG } from '../api/tokens.ts'
+import type { SchemaImportResult } from '../../core/schema/import.ts'
+import type { SchemaApplyResult, SchemaFileResult } from '../api/schemaSession.ts'
+import { FIELD_CATALOG, SCHEMA_SESSION_SERVICE } from '../api/tokens.ts'
 import { useHost, useI18n, useServices, useStatus } from './useWorkbench.ts'
 
 /** preload 暴露的文件端口；只在 Electron 构建存在。 */
 type EditorFilesPort = NonNullable<Window['editorFiles']>
 type FileImportResult = Awaited<ReturnType<EditorFilesPort['importSchema']>>
-type ImportedSchema = Awaited<ReturnType<typeof importSchemaText>>
+type ImportedSchema = SchemaImportResult
+type ActivatedSchemaApply = Extract<SchemaApplyResult, { status: 'activated' }>
 
 interface ImportSuccess {
   path: string
@@ -96,6 +98,7 @@ const host = useHost()
 const i18n = useI18n()
 const status = useStatus()
 const localCatalog = services.get(FIELD_CATALOG) ?? null
+const schemaSession = services.get(SCHEMA_SESSION_SERVICE) ?? null
 const editorFiles: EditorFilesPort | null = typeof window === 'undefined'
   ? null
   : window.editorFiles ?? null
@@ -145,7 +148,7 @@ const workspaceHint = computed(() => (
 ))
 
 const canImport = computed(() => (
-  editorFiles !== null && baseline.value !== null && !busy.value
+  editorFiles !== null && baseline.value !== null && schemaSession !== null && !busy.value
 ))
 
 const canRefresh = computed(() => canImport.value && authorizedPath.value !== null)
@@ -309,6 +312,13 @@ function coreErrorText(error: unknown): string {
   return i18n.t('schema.error.core', { message: messageOf(error) })
 }
 
+/** 转换 / 合成 / 建索引失败：保留已有成功报告，错误码与信息都如实显示。 */
+function activationErrorText(code: string, message: string): string {
+  const key = CORE_ERROR_KEYS[code]
+  const label = key === undefined ? code : i18n.t(key)
+  return i18n.t('schema.error.coreCode', { code: label, message })
+}
+
 function fail(message: string): void {
   failure.value = message
   status.notify(i18n.t('schema.notify.failure', { message }), 'error')
@@ -338,35 +348,59 @@ async function loadWorkspace(): Promise<void> {
   }
 }
 
-async function consumeResult(result: FileImportResult, base: FieldCatalog): Promise<void> {
-  if (!result.ok) {
-    if (result.error === 'cancelled') {
+async function consumeResult(result: FileImportResult): Promise<void> {
+  const session = schemaSession
+  if (session === null) {
+    fail(i18n.t('schema.session.missing'))
+    return
+  }
+
+  const apply = async (source: SchemaFileResult): Promise<ActivatedSchemaApply | null> => {
+    const outcome = await session.applyFile(source)
+    if (outcome.status === 'cancelled') {
       notice.value = i18n.t('schema.notice.cancelled')
-      return
+      return null
     }
-    fail(importErrorText(result.error))
+    if (outcome.status === 'busy') {
+      notice.value = i18n.t('schema.notice.busy')
+      return null
+    }
+    if (outcome.status === 'failed') {
+      if (!result.ok) {
+        fail(importErrorText(outcome.code))
+      } else if (outcome.error !== undefined) {
+        fail(coreErrorText(outcome.error))
+      } else {
+        fail(activationErrorText(outcome.code, outcome.message))
+      }
+      return null
+    }
+    return outcome
+  }
+
+  // 取消 / 读取失败也走同一会话入口：它只返回结果，不触碰当前目录与文档。
+  if (!result.ok) {
+    await apply(result.error === 'cancelled'
+      ? { status: 'cancelled' }
+      : { status: 'failed', code: result.error, message: '' })
     return
   }
 
   // 主进程只在文件成功读取时切换刷新目标；解析失败也保留它，便于修好文件后刷新。
   authorizedPath.value = result.path
-
-  let imported: ImportedSchema
-  try {
-    imported = await importSchemaText(result.text, base)
-  } catch (error) {
-    fail(coreErrorText(error))
+  const outcome = await apply({ status: 'text', path: result.path, text: result.text })
+  if (outcome === null) {
     return
   }
 
   lastSuccess.value = {
-    path: result.path,
-    imported,
+    path: outcome.path ?? result.path,
+    imported: outcome.imported,
   }
   failure.value = null
   notice.value = null
 
-  const count = imported.diff.entries.length
+  const count = outcome.imported.diff.entries.length
   status.notify(
     count === 0 ? i18n.t('schema.notify.zero') : i18n.t('schema.notify.success', { count }),
     'info',
@@ -376,7 +410,7 @@ async function consumeResult(result: FileImportResult, base: FieldCatalog): Prom
 async function runImport(mode: 'pick' | 'refresh'): Promise<void> {
   const bridge = editorFiles
   const base = baseline.value
-  if (bridge === null || base === null || busy.value) {
+  if (bridge === null || base === null || schemaSession === null || busy.value) {
     return
   }
   if (mode === 'refresh' && authorizedPath.value === null) {
@@ -390,7 +424,7 @@ async function runImport(mode: 'pick' | 'refresh'): Promise<void> {
     const result = mode === 'refresh'
       ? await bridge.importSchema('refresh')
       : await bridge.importSchema()
-    await consumeResult(result, base)
+    await consumeResult(result)
   } catch (error) {
     fail(i18n.t('schema.error.ipc', { message: messageOf(error) }))
   } finally {
@@ -416,6 +450,9 @@ onMounted(() => {
 
     <p v-if="editorFiles === null" class="banner banner--info" role="status">
       {{ t('schema.bridge.unavailable') }}
+    </p>
+    <p v-if="schemaSession === null" class="banner banner--error" role="alert">
+      {{ t('schema.session.missing') }}
     </p>
 
     <section class="toolbar" aria-label="Schema import actions">

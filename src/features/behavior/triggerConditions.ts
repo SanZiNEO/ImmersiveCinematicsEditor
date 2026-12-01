@@ -13,7 +13,7 @@
 import type { JsonObject, JsonValue } from '../../core/doc/types.ts'
 import { isJsonObject, isJsonArray, isFiniteNumber, describe } from '../../core/doc/json.ts'
 import type { BehaviorProblem } from './shared.ts'
-import { triggerTypeInfo, isBuiltinRequirement } from '../../core/schema/catalog/behaviorTriggers.ts'
+import { isBuiltinRequirement } from '../../core/schema/catalog/behaviorTriggers.ts'
 import type {
   ConditionValidationContext,
   RegionPoint,
@@ -22,6 +22,12 @@ import type {
   TriggerNode,
 } from './trigger.types.ts'
 import { validateRequirementFields } from './requirements.ts'
+import {
+  JUDGMENT_TYPE,
+  describeJudgmentData,
+  triggerTypeInfoWithJudgment,
+  validateJudgmentData,
+} from './judgment.ts'
 
 /** 组合器嵌套深度上限（含顶层组合器自身为第 1 层）。 */
 export const CONDITION_DEPTH_MAX = 8
@@ -29,12 +35,13 @@ export const CONDITION_DEPTH_MAX = 8
 // ── 子项角色 ──────────────────────────────────────────────────────────────────
 
 /** 条件树子项角色。 */
-export type ConditionRole = 'combinator' | 'prerequisite' | 'event' | 'poll' | 'unknown'
+export type ConditionRole = 'combinator' | 'prerequisite' | 'event' | 'poll' | 'judgment' | 'unknown'
 
 /** 判定一个类型键在条件树中的角色。 */
 export function conditionRole(type: string): ConditionRole {
   if (isBuiltinRequirement(type)) return 'prerequisite'
-  const info = triggerTypeInfo(type)
+  if (type === JUDGMENT_TYPE) return 'judgment'
+  const info = triggerTypeInfoWithJudgment(type)
   if (info === undefined) return 'unknown'
   if (info.combinator) return 'combinator'
   return info.role === 'event' ? 'event' : 'poll'
@@ -263,6 +270,11 @@ function validateCombination(
       return
     }
 
+    if (role === 'judgment') {
+      issues.push(...validateJudgmentData(childConditions, `${childPath}.conditions`, ctx.judgments))
+      return
+    }
+
     if (role === 'unknown') {
       issues.push(issue('COMBINATOR_CHILD_UNKNOWN', 'error', `未知触发器类型，也不是已注册的前置条件: ${type}`, childPath))
       return
@@ -288,6 +300,12 @@ export function validateTriggerConditions(
   const path = `meta.triggers[${node.index}].conditions`
   const conditions = node.conditions
   const info = node.info
+
+  // 判定触发器：节点字段 id / args 由 schema 目录的判定注册表描述，与内置类型分开校验。
+  if (node.type === JUDGMENT_TYPE) {
+    issues.push(...validateJudgmentData(conditions, path, ctx.judgments))
+    return issues
+  }
 
   if (info === undefined) {
     issues.push(issue('TRIGGER_TYPE_UNKNOWN', 'error', `未知触发器类型: ${node.type || '(未声明)'}`, `meta.triggers[${node.index}].type`))
@@ -389,12 +407,15 @@ const TARGET_TYPE_LABELS: Record<string, string> = {
  */
 export function describeTriggerCondition(
   node: { type: string; conditions: JsonObject },
-  _ctx?: ConditionValidationContext,
+  ctx?: ConditionValidationContext,
 ): string {
   const c = node.conditions
   const parts: string[] = []
 
   switch (node.type) {
+    case JUDGMENT_TYPE:
+      return describeJudgmentData(c, ctx?.judgments)
+
     case 'login':
       return '无条件（登录即触发）'
 

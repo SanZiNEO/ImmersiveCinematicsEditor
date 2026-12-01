@@ -11,7 +11,13 @@ import type { CatalogIndex } from '../schema/index.ts'
 /** `ScriptParser.TIMELINE_KEYS`。 */
 export const TIMELINE_KEYS: readonly string[] = ['tracks', 'loop_start', 'loop_end']
 
-/** `ObjectParser.CLIP_KEYS`：内联片段允许的 8 个键。 */
+/**
+ * 片段附件键（Issue #4）：`ClipExtensions.isDeclared` 在读宿主对象前把它们摘掉，
+ * 所以它们对 `ObjectParser.CLIP_KEYS` 是加法，不改变旧片段语义。
+ */
+export const CLIP_ATTACHMENT_KEYS: readonly string[] = ['clip_type', 'extensions']
+
+/** 内联片段允许的键：运行时宿主 8 键 + 附件选择键。 */
 export const CLIP_KEYS: readonly string[] = [
   'start_time',
   'duration',
@@ -21,6 +27,7 @@ export const CLIP_KEYS: readonly string[] = [
   'loop_mode',
   'id',
   'exit',
+  ...CLIP_ATTACHMENT_KEYS,
 ]
 
 /** 独立片段专用键：`track` 在 `parseStandaloneClips` 里被摘掉后才交给 `ObjectParser`。 */

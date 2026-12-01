@@ -1,0 +1,31 @@
+{
+  "meta": {},
+  "tracks": {},
+  "triggers": {
+    "judgments": {
+      "NotNamespaced": {
+        "flag": {
+          "path": "flag",
+          "mode": "value",
+          "type": "string",
+          "interp": "none",
+          "default": "",
+          "required": true,
+          "enumValues": [],
+          "nullable": false,
+          "min": null,
+          "max": null,
+          "requires": null,
+          "section": null,
+          "group": null,
+          "appliesTo": [],
+          "labelKey": null,
+          "unit": null
+        }
+      }
+    }
+  },
+  "models": {},
+  "curveTypes": {},
+  "script_structure": {}
+}

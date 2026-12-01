@@ -32,8 +32,14 @@ const SEGMENTS: readonly Segment[] = [
   'script_structure',
 ]
 
-/** `SchemaExporter.scriptStructure()` 的四个结构段。 */
-const SCRIPT_SECTIONS: readonly string[] = ['clips', 'rules', 'rule_bindings', 'paths']
+/** `SchemaExporter.scriptStructure()` 的结构段（含 additive 的 `clip_extensions` / `judgment`）。 */
+const SCRIPT_SECTIONS: readonly string[] = ['clips', 'rules', 'rule_bindings', 'paths', 'clip_extensions', 'judgment']
+
+/** 片段注册的 kind / scope 取值（`SchemaExporter.exportClipRegistrations`）。 */
+const CLIP_REGISTRATION_KINDS: readonly string[] = ['clip_type', 'extension']
+const CLIP_REGISTRATION_SCOPES: readonly string[] = ['ordinary_clip', 'clip_type']
+/** 片段 / 判定注册 id：`modid:name`（`TrackRegistry.EXTENSION_ID` / `JudgmentRegistry.ID_PATTERN`）。 */
+const REGISTRATION_ID_PATTERN = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/
 
 /** `SchemaExporter.scriptStructure()` 的三组枚举（`condition_fact_types` 是对象表，单独处理）。 */
 const SCRIPT_ENUMS: readonly string[] = ['action_types', 'exit_kinds', 'schedule_kinds']
@@ -114,6 +120,82 @@ function requireFieldMap(value: unknown, path: string): void {
   }
 }
 
+/**
+ * 校验一条轨道的片段注册集合（`clipTypes` / `extensions`）：结构、id 与键一致、
+ * kind / scope / clipType 一致，`scope=clip_type` 的扩展必须引用本轨已声明的片段类型。
+ * 整个集合缺失合法（旧 schema）；存在但畸形直接报错。
+ */
+function requireClipRegistrations(
+  track: JsonRecord,
+  trackPath: string,
+  container: 'clipTypes' | 'extensions',
+  declaredClipTypes?: Set<string>,
+): Set<string> {
+  const ids = new Set<string>()
+  if (!Object.prototype.hasOwnProperty.call(track, container)) {
+    return ids
+  }
+  const registrations = requireRecord(track[container], `${trackPath}.${container}`)
+  for (const [id, value] of Object.entries(registrations)) {
+    const path = `${trackPath}.${container}.${id}`
+    const registration = requireRecord(value, path)
+    if (!REGISTRATION_ID_PATTERN.test(id)) {
+      invalid(`${path}.id`, '注册 id 必须是 modid:name')
+    }
+    if (typeof registration.id !== 'string' || registration.id === '') {
+      invalid(`${path}.id`, '注册缺少字符串 id')
+    }
+    if (registration.id !== id) {
+      invalid(`${path}.id`, `注册 id 与键不一致（${registration.id}）`)
+    }
+    if (typeof registration.kind !== 'string' || !CLIP_REGISTRATION_KINDS.includes(registration.kind)) {
+      invalid(`${path}.kind`, `非法 kind ${String(registration.kind)}（允许 ${CLIP_REGISTRATION_KINDS.join('/')}）`)
+    }
+    if (typeof registration.scope !== 'string' || !CLIP_REGISTRATION_SCOPES.includes(registration.scope)) {
+      invalid(`${path}.scope`, `非法 scope ${String(registration.scope)}（允许 ${CLIP_REGISTRATION_SCOPES.join('/')}）`)
+    }
+    if (!Object.prototype.hasOwnProperty.call(registration, 'clipType')) {
+      invalid(`${path}.clipType`, '注册缺少 clipType（普通片段用 null）')
+    }
+    if (registration.clipType !== null && (typeof registration.clipType !== 'string' || registration.clipType === '')) {
+      invalid(`${path}.clipType`, 'clipType 必须是字符串或 null')
+    }
+
+    if (container === 'clipTypes') {
+      if (registration.kind !== 'clip_type') {
+        invalid(`${path}.kind`, 'clipTypes 只允许 kind=clip_type')
+      }
+      if (registration.scope !== 'clip_type') {
+        invalid(`${path}.scope`, '片段类型的 scope 必须是 clip_type')
+      }
+      if (registration.clipType !== id) {
+        invalid(`${path}.clipType`, '片段类型的 clipType 必须等于自身 id')
+      }
+      ids.add(id)
+    } else {
+      if (declaredClipTypes !== undefined && declaredClipTypes.has(id)) {
+        invalid(`${path}.id`, '对象扩展 id 与片段类型 id 重复')
+      }
+      if (registration.kind !== 'extension') {
+        invalid(`${path}.kind`, 'extensions 只允许 kind=extension')
+      }
+      if (registration.scope === 'ordinary_clip' && registration.clipType !== null) {
+        invalid(`${path}.clipType`, 'scope=ordinary_clip 的 clipType 必须为 null')
+      }
+      if (registration.scope === 'clip_type') {
+        if (typeof registration.clipType !== 'string' || registration.clipType === '') {
+          invalid(`${path}.clipType`, 'scope=clip_type 需要非空 clipType')
+        } else if (declaredClipTypes !== undefined && !declaredClipTypes.has(registration.clipType)) {
+          invalid(`${path}.clipType`, `引用未知片段类型 ${registration.clipType}`)
+        }
+      }
+    }
+
+    requireFieldMap(registration.objects, `${path}.objects`)
+  }
+  return ids
+}
+
 /** `PathParamDef`：必须有字符串 `kind`；枚举表若存在必须是字符串数组。 */
 function requireCurveParam(value: unknown, path: string): void {
   const param = requireRecord(value, path)
@@ -151,6 +233,8 @@ function validateExport(value: unknown): JsonRecord {
     if (Object.prototype.hasOwnProperty.call(trackRecord, 'objects')) {
       requireFieldMap(trackRecord.objects, `${trackPath}.objects`)
     }
+    const declaredClipTypes = requireClipRegistrations(trackRecord, trackPath, 'clipTypes')
+    requireClipRegistrations(trackRecord, trackPath, 'extensions', declaredClipTypes)
   }
 
   const triggers = requireRecord(value.triggers, 'triggers')
@@ -165,6 +249,15 @@ function validateExport(value: unknown): JsonRecord {
   }
   if (Object.prototype.hasOwnProperty.call(triggers, 'triggerFields')) {
     requireFieldMap(triggers.triggerFields, 'triggers.triggerFields')
+  }
+  if (Object.prototype.hasOwnProperty.call(triggers, 'judgments')) {
+    const judgments = requireRecord(triggers.judgments, 'triggers.judgments')
+    for (const [id, params] of Object.entries(judgments)) {
+      if (!REGISTRATION_ID_PATTERN.test(id)) {
+        invalid(`triggers.judgments.${id}`, '判定 id 必须是 modid:name')
+      }
+      requireFieldMap(params, `triggers.judgments.${id}`)
+    }
   }
 
   const models = requireRecord(value.models, 'models')

@@ -8,7 +8,11 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Ref } from 'vue'
 import type { PanelContext } from '../../workbench/api/context.ts'
-import { DOCUMENT_SERVICE, SELECTION_SERVICE } from '../../workbench/api/tokens.ts'
+import {
+  CATALOG_SESSION_SERVICE,
+  DOCUMENT_SERVICE,
+  SELECTION_SERVICE,
+} from '../../workbench/api/tokens.ts'
 
 export function usePanelRevision(ctx: PanelContext): Ref<number> {
   const revision = ref(0)
@@ -19,6 +23,15 @@ export function usePanelRevision(ctx: PanelContext): Ref<number> {
     if (selection !== undefined) {
       disposers.push(
         selection.subscribe(() => {
+          revision.value += 1
+        }),
+      )
+    }
+    // 活动目录导入发布后，已挂载的效果编辑器用新注册重算。
+    const catalogSession = ctx.services.get(CATALOG_SESSION_SERVICE)
+    if (catalogSession !== undefined) {
+      disposers.push(
+        catalogSession.subscribe(() => {
           revision.value += 1
         }),
       )

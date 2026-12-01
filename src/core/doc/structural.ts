@@ -871,7 +871,7 @@ export function validateStructure(doc: ScriptDoc, ctx: StructuralContext): DocIs
   const selfScriptId = typeof meta.id === 'string' && meta.id.length > 0 ? meta.id : undefined
   const knownScriptSet = new Set<string>(ctx.knownScriptIds ?? [])
 
-  appendBehaviorProblems(issues, validateRules(doc.root, behaviorRefs))
+  appendBehaviorProblems(issues, validateRules(doc.root, behaviorRefs, { judgments: ctx.catalog.judgments() }))
   appendBehaviorProblems(issues, validateBindings(doc.root, behaviorRefs))
 
   // 触发器：身份 / 时序适用性 / 条件树 / 前置条目。
@@ -889,6 +889,7 @@ export function validateStructure(doc: ScriptDoc, ctx: StructuralContext): DocIs
     const requirementCtx = {
       selfScriptId,
       knownScriptIds: ctx.knownScriptIds ?? [],
+      judgments: ctx.catalog.judgments(),
     }
     triggerRaw.forEach((raw, index) => {
       const triggerPath = `meta.triggers[${index}]`
@@ -1051,7 +1052,11 @@ function checkCondition(
       continue
     }
     if (subType === 'all_of' || subType === 'any') {
-      checkCondition(item.conditions ?? {}, memberPath(itemPath, 'conditions'), add, depth + 1)
+      // 子项形态 `{ type, conditions }`：`conditions` 是组合器本体（`list`），
+      // type 在子项外层。递归前按平铺节点合回 type（与 `childToNode` 同口径），
+      // 避免把合法的 `{ list }` 误判为缺 type；本体自带的坏 type 仍照常诊断。
+      const body = isJsonObject(item.conditions) ? item.conditions : {}
+      checkCondition({ type: subType, ...body }, memberPath(itemPath, 'conditions'), add, depth + 1)
       continue
     }
     if (item.conditions !== undefined) {

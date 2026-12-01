@@ -1,4 +1,7 @@
-/** 触发器字段：27 种类型、各型条件字段、触发器条目字段与 continuity 子字段。 */
+/**
+ * 触发器字段：28 种类型（含判定叶子 `judgment`）、各型条件字段、触发器条目字段与
+ * continuity 子字段。
+ */
 import type { FieldEntry } from '../types.ts'
 
 /**
@@ -61,6 +64,7 @@ export const TRIGGER_TYPES: readonly string[] = [
   'structure',
   'gamestage',
   'facing',
+  'judgment',
   'all_of',
   'any',
 ]
@@ -289,6 +293,16 @@ export const TRIGGER_CONDITIONS: Record<string, FieldEntry[]> = {
     condition('facing', 'pitch1', { type: 'float', default: 0, sourceRef: 'TriggerSchemas#facing:265' }),
     condition('facing', 'yaw2', { type: 'float', default: 0, sourceRef: 'TriggerSchemas#facing:266' }),
     condition('facing', 'pitch2', { type: 'float', default: 0, sourceRef: 'TriggerSchemas#facing:267' }),
+  ],
+  // 判定叶子（触发器条件顶层 / all_of / any 子项 / 规则条件树共用）；注册参数见 judgments。
+  judgment: [
+    condition('judgment', 'id', {
+      type: 'string',
+      default: null,
+      required: true,
+      sourceRef: 'TriggerSchemas#judgment:279',
+    }),
+    condition('judgment', 'args', { type: 'object', default: null, sourceRef: 'TriggerSchemas#judgment:280' }),
   ],
   all_of: [],
   any: [],

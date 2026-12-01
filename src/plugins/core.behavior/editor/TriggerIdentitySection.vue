@@ -3,7 +3,7 @@
  * 身份区（11-02）：id 输入 + 类型下拉 + 旧字段只读块 + 点名清理动作。
  *
  * - id：正则 + 脚本内唯一；重复 id 阻止保存与推送；留空走合成身份 `type#下标`；
- * - 类型：27 种目录声明顺序、可搜索、不按中文分组；未知类型原文只读；
+ * - 类型：27 种内置目录声明顺序 + additive 的 `judgment`，可搜索、不按中文分组；未知类型原文只读；
  * - 切类型不静默丢旧条件：不适用键进「旧字段」只读块；清理动作只有点名才删。
  */
 import { computed, ref } from 'vue'
@@ -14,7 +14,7 @@ import {
   parseTriggerNode,
   unsupportedTimingKeys,
 } from '../../../features/behavior/trigger.ts'
-import { TRIGGER_TYPES, triggerTypeInfo } from '../../../core/schema/catalog/behaviorTriggers.ts'
+import { triggerTypeEntries } from '../../../features/behavior/judgment.ts'
 import type { PanelTrigger } from '../panels/triggerPanelModel.ts'
 
 const props = defineProps<{
@@ -50,8 +50,9 @@ const idError = computed<string | null>(() => {
 
 const filteredTypes = computed(() => {
   const query = typeQuery.value.trim().toLowerCase()
-  if (query.length === 0) return TRIGGER_TYPES
-  return TRIGGER_TYPES.filter(
+  const entries = triggerTypeEntries()
+  if (query.length === 0) return entries
+  return entries.filter(
     (entry) =>
       entry.type.toLowerCase().includes(query) || entry.label.toLowerCase().includes(query),
   )

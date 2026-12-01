@@ -1,0 +1,20 @@
+{
+  "meta": {},
+  "tracks": {
+    "CAMERA": {
+      "clipTypes": {
+        "modid:film": {
+          "id": "modid:film",
+          "kind": "extension",
+          "scope": "ordinary_clip",
+          "clipType": null,
+          "objects": {}
+        }
+      }
+    }
+  },
+  "triggers": {},
+  "models": {},
+  "curveTypes": {},
+  "script_structure": {}
+}

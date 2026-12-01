@@ -2,11 +2,13 @@
  * 目录组装与查询：合并六段字段登记、建索引、跑自检、深冻结，并提供按段查询的 `CatalogIndex`。
  */
 import type {
+  ClipRegistrationCatalog,
   CurveCatalog,
   CurveParamEntry,
   DiscoveredType,
   FieldCatalog,
   FieldEntry,
+  JudgmentCatalog,
   ModelCatalog,
   Segment,
   TrackCatalog,
@@ -33,6 +35,12 @@ import { SCRIPT_ENUMS, SCRIPT_SECTIONS } from './catalog/scriptStructure.ts'
 import { validateCatalog } from './validate.ts'
 
 export { computeCatalogHash } from './hash.ts'
+export type {
+  ClipRegistrationCatalog,
+  ClipRegistrationKind,
+  ClipRegistrationScope,
+  JudgmentCatalog,
+} from './types.ts'
 
 /** `PropertyPath` 段规则，与 `validate.ts` 的 V1 同一形态。 */
 const PATH_PATTERN = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/
@@ -58,6 +66,19 @@ export interface CatalogIndex {
   availability(type: string, path: string, values: Record<string, unknown>): { available: boolean; reason?: string }
   trigger(type: string): FieldEntry[] | undefined
   triggerField(key: string): FieldEntry | undefined
+  /** 轨道的片段类型注册，按声明顺序；未知轨道返回空数组。 */
+  clipTypes(type: string): readonly ClipRegistrationCatalog[]
+  clipType(type: string, id: string): ClipRegistrationCatalog | undefined
+  /** 轨道的对象扩展注册，按声明顺序；未知轨道返回空数组。 */
+  extensions(type: string): readonly ClipRegistrationCatalog[]
+  extension(type: string, id: string): ClipRegistrationCatalog | undefined
+  /** 片段注册内的对象定义（`ObjectDef` 同构）。 */
+  clipObjectDef(type: string, registrationId: string, path: string): FieldEntry | undefined
+  /** 判定注册，按声明顺序。 */
+  judgments(): readonly JudgmentCatalog[]
+  judgment(id: string): JudgmentCatalog | undefined
+  /** 判定参数定义（`ObjectDef` 同构）。 */
+  judgmentArg(id: string, path: string): FieldEntry | undefined
   model(type: string): ModelCatalog | undefined
   curveType(type: string): CurveCatalog | undefined
   scriptSection(section: string): FieldEntry[] | undefined
@@ -145,6 +166,11 @@ export function indexCatalog(catalog: FieldCatalog): CatalogIndex {
   const byTriggerCondition = new Map<string, FieldEntry>()
   const byTriggerField = new Map<string, FieldEntry>()
   const byContinuityField = new Map<string, FieldEntry>()
+  const byClipType = new Map<string, ClipRegistrationCatalog>()
+  const byExtension = new Map<string, ClipRegistrationCatalog>()
+  const byClipObject = new Map<string, FieldEntry>()
+  const byJudgment = new Map<string, JudgmentCatalog>()
+  const byJudgmentArg = new Map<string, FieldEntry>()
   const byModelParam = new Map<string, FieldEntry>()
   const byCurveParam = new Map<string, CurveParamEntry>()
   const byScriptSection = new Map<string, FieldEntry>()
@@ -187,6 +213,32 @@ export function indexCatalog(catalog: FieldCatalog): CatalogIndex {
       }
       byTrackObject.set(key, entry)
     }
+    const registerClipObjects = (registration: ClipRegistrationCatalog): void => {
+      for (const entry of registration.objects) {
+        register(entry)
+        const key = `${type}/${registration.id}:${entry.key}`
+        if (byClipObject.has(key)) {
+          throw new Error(`重复的片段注册对象键: ${key}`)
+        }
+        byClipObject.set(key, entry)
+      }
+    }
+    for (const [id, registration] of Object.entries(track.clipTypes ?? {})) {
+      const key = `${type}:${id}`
+      if (byClipType.has(key)) {
+        throw new Error(`重复的片段类型注册键: ${key}`)
+      }
+      byClipType.set(key, registration)
+      registerClipObjects(registration)
+    }
+    for (const [id, registration] of Object.entries(track.extensions ?? {})) {
+      const key = `${type}:${id}`
+      if (byExtension.has(key)) {
+        throw new Error(`重复的对象扩展注册键: ${key}`)
+      }
+      byExtension.set(key, registration)
+      registerClipObjects(registration)
+    }
   }
 
   for (const [type, group] of Object.entries(catalog.triggers.conditions)) {
@@ -212,6 +264,20 @@ export function indexCatalog(catalog: FieldCatalog): CatalogIndex {
       throw new Error(`重复的 continuity 字段键: ${entry.key}`)
     }
     byContinuityField.set(entry.key, entry)
+  }
+  for (const [id, judgment] of Object.entries(catalog.triggers.judgments ?? {})) {
+    if (byJudgment.has(id)) {
+      throw new Error(`重复的判定注册键: ${id}`)
+    }
+    byJudgment.set(id, judgment)
+    for (const entry of judgment.args) {
+      register(entry)
+      const key = `${id}:${entry.key}`
+      if (byJudgmentArg.has(key)) {
+        throw new Error(`重复的判定参数键: ${key}`)
+      }
+      byJudgmentArg.set(key, entry)
+    }
   }
 
   for (const [type, model] of Object.entries(catalog.models)) {
@@ -332,6 +398,32 @@ export function indexCatalog(catalog: FieldCatalog): CatalogIndex {
       }
       return byContinuityField.get(key)
     },
+    clipTypes(type) {
+      const track = catalog.tracks[type]
+      return track === undefined ? [] : Object.values(track.clipTypes ?? {})
+    },
+    clipType(type, id) {
+      return byClipType.get(`${type}:${id}`)
+    },
+    extensions(type) {
+      const track = catalog.tracks[type]
+      return track === undefined ? [] : Object.values(track.extensions ?? {})
+    },
+    extension(type, id) {
+      return byExtension.get(`${type}:${id}`)
+    },
+    clipObjectDef(type, registrationId, path) {
+      return byClipObject.get(`${type}/${registrationId}:${path}`)
+    },
+    judgments() {
+      return Object.values(catalog.triggers.judgments ?? {})
+    },
+    judgment(id) {
+      return byJudgment.get(id)
+    },
+    judgmentArg(id, path) {
+      return byJudgmentArg.get(`${id}:${path}`)
+    },
     model(type) {
       return catalog.models[type]
     },
@@ -389,6 +481,8 @@ export function buildCatalog(
     tracks[type] = {
       playControl: PLAY_CONTROL_FIELDS,
       objects: TRACK_OBJECTS[type] ?? [],
+      clipTypes: {},
+      extensions: {},
     }
   }
 
@@ -426,6 +520,7 @@ export function buildCatalog(
       types: [...TRIGGER_TYPES],
       conditions: TRIGGER_CONDITIONS,
       triggerFields: TRIGGER_FIELDS,
+      judgments: {},
     },
     models,
     curveTypes,
@@ -437,7 +532,7 @@ export function buildCatalog(
   }
 
   indexCatalog(catalog)
-  const issues = validateCatalog(catalog)
+  const issues = validateCatalog(catalog, { requireSourceRef: true })
   if (issues.length > 0) {
     throw new Error(issues.join('\n'))
   }
@@ -447,4 +542,67 @@ export function buildCatalog(
 /** 给目录盖上计算好的 hash，返回深冻结副本。 */
 export function sealCatalog(catalog: FieldCatalog, catalogHash: string): FieldCatalog {
   return deepFreeze({ ...catalog, catalogHash })
+}
+
+/** 查询结果：命中给目录条目，未命中给稳定诊断文本（未知 id 不静默丢弃）。 */
+export type CatalogLookup<T> = { ok: true; value: T } | { ok: false; diagnostic: string }
+
+/** 按轨道取片段类型；未登记轨道 / 未知 id 给出诊断。 */
+export function resolveClipType(
+  index: CatalogIndex,
+  trackType: string,
+  id: string,
+): CatalogLookup<ClipRegistrationCatalog> {
+  if (index.track(trackType) === undefined) {
+    return { ok: false, diagnostic: `未登记轨道 ${trackType}` }
+  }
+  const registration = index.clipType(trackType, id)
+  if (registration === undefined) {
+    return { ok: false, diagnostic: `轨道 ${trackType} 未登记片段类型 ${id}` }
+  }
+  if (registration.kind !== 'clip_type') {
+    return { ok: false, diagnostic: `${id} 登记为 ${registration.kind}，不是片段类型声明` }
+  }
+  return { ok: true, value: registration }
+}
+
+/**
+ * 按轨道取对象扩展并校验作用域（对齐 `ClipExtensions.parse`）：每个扩展都要求
+ * `registration.clipType == 片段选择`，普通片段扩展的 `clipType` 是 `null`；
+ * 省略（`undefined`）按 `null` 归一。`ordinary_clip` 扩展挂在 `clip_type` 片段上同样拒绝。
+ */
+export function resolveClipExtension(
+  index: CatalogIndex,
+  trackType: string,
+  id: string,
+  clipType: string | null | undefined,
+): CatalogLookup<ClipRegistrationCatalog> {
+  if (index.track(trackType) === undefined) {
+    return { ok: false, diagnostic: `未登记轨道 ${trackType}` }
+  }
+  const registration = index.extension(trackType, id)
+  if (registration === undefined) {
+    return { ok: false, diagnostic: `轨道 ${trackType} 未登记对象扩展 ${id}` }
+  }
+  if (registration.kind !== 'extension') {
+    return { ok: false, diagnostic: `${id} 登记为 ${registration.kind}，不能作为对象扩展使用` }
+  }
+  const targetClipType = clipType ?? null
+  if (registration.clipType !== targetClipType) {
+    return {
+      ok: false,
+      diagnostic: `对象扩展 ${id} 只适用于片段类型 ${registration.clipType ?? 'ordinary_clip'}`
+        + `（当前 ${targetClipType ?? 'ordinary_clip'}）`,
+    }
+  }
+  return { ok: true, value: registration }
+}
+
+/** 按 id 取判定注册及其参数表；未知 id 给出诊断。 */
+export function resolveJudgment(index: CatalogIndex, id: string): CatalogLookup<JudgmentCatalog> {
+  const judgment = index.judgment(id)
+  if (judgment === undefined) {
+    return { ok: false, diagnostic: `未登记判定 ${id}（参数声明见 triggers.judgments）` }
+  }
+  return { ok: true, value: judgment }
 }

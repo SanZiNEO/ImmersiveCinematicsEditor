@@ -38,6 +38,7 @@ import type {
   ValidateOutcome,
 } from '../api/documents.ts'
 import type { DiagnosticSink } from '../api/diagnostics.ts'
+import type { CatalogConsumer, CatalogPreparation } from '../api/schemaSession.ts'
 import {
   duplicateTriggerIds,
   parseRequirement,
@@ -73,7 +74,7 @@ export interface DocumentServiceImplOptions {
 }
 
 /** 文档服务实现：`DocumentService` + `DocumentCommands` 同源。 */
-export class DocumentServiceImpl implements DocumentService, DocumentCommands {
+export class DocumentServiceImpl implements DocumentService, DocumentCommands, CatalogConsumer {
   readonly store: DocStore
   readonly io: DocIo
   readonly bridge: ValidationBridge
@@ -113,6 +114,36 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands {
       }
       this.emit()
     })
+  }
+
+  /**
+   * 切换活动目录（Issue #4）：只换 store / io 的字段事实并重算本地派生 issue。
+   * 不重载文档、不重建撤销栈、不置脏、不发 store 事件；已挂载面板经目录会话订阅刷新。
+   *
+   * 派生计算（可失败）在 `prepareCatalog` 完成；这里只执行提交，store 与 io 一起换。
+   */
+  prepareCatalog(catalog: CatalogIndex, metaKeys: readonly string[]): CatalogPreparation {
+    const commitStore = this.store.prepareCatalog(catalog, metaKeys)
+    return {
+      commit: () => {
+        commitStore()
+        this.io.setCatalog(catalog, metaKeys)
+      },
+    }
+  }
+
+  /** 提交入口：有预备结果时只执行它；直接调用（无预备）时先算后换。 */
+  applyCatalog(
+    catalog: CatalogIndex,
+    metaKeys: readonly string[],
+    preparation?: CatalogPreparation,
+  ): void {
+    if (preparation !== undefined) {
+      preparation.commit()
+      return
+    }
+    this.store.setCatalog(catalog, metaKeys)
+    this.io.setCatalog(catalog, metaKeys)
   }
 
   // ── DocumentCommands ─────────────────────────────────────────

@@ -11,10 +11,16 @@
  * - 写值前按 02 目录严格检查，非法值直接拒绝。
  */
 import type { CatalogIndex } from '../schema/index.ts'
-import type { FieldEntry } from '../schema/types.ts'
+import { resolveClipExtension, resolveClipType } from '../schema/index.ts'
+import type { ClipRegistrationCatalog, FieldEntry } from '../schema/types.ts'
 import { readClip } from './clip.ts'
 import type { ClipShape } from './clip.ts'
-import { cloneJson, describe, isFiniteNumber, isJsonObject } from './json.ts'
+import {
+  CLIP_EXTENSION_ID_PATTERN,
+  partitionAttachmentKeyframes,
+  selectedClipType,
+} from './extensions.ts'
+import { cloneJson, describe, isFiniteNumber, isJsonObject, memberPath } from './json.ts'
 import {
   ClipRegistry,
   canRemoveClip,
@@ -104,6 +110,38 @@ export type DocCommand =
   | { kind: 'clip.setDuration'; clipKey: string; value: number }
   | { kind: 'clip.setLoop'; clipKey: string; loop: boolean; loopCount?: number; loopMode?: string }
   | { kind: 'clip.setId'; clipKey: string; value: string; updateReferences: boolean }
+  /** 选择 / 清除 `clip_type`（null = 删除键）；不自动删除已存在的 extensions 键。 */
+  | { kind: 'clip.setClipType'; clipKey: string; clipType: string | null }
+  /** 启用一个扩展：创建 `extensions.<id> = {}`（键存在即启用；不烘焙默认值）。 */
+  | { kind: 'extension.add'; clipKey: string; extensionId: string }
+  /** 删除一个扩展键（片段类型自身载荷也可删；必填诊断由结构层给）。 */
+  | { kind: 'extension.removeExtension'; clipKey: string; extensionId: string }
+  | { kind: 'extension.setValue'; clipKey: string; extensionId: string; path: string; value: JsonValue }
+  | {
+    kind: 'extension.setKeyframes'
+    clipKey: string
+    extensionId: string
+    path: string
+    keyframes: ObjectKeyframe[]
+  }
+  | {
+    kind: 'extension.addKeyframe'
+    clipKey: string
+    extensionId: string
+    path: string
+    time: number
+    value: JsonValue
+  }
+  | { kind: 'extension.removeKeyframe'; clipKey: string; extensionId: string; path: string; time: number }
+  | {
+    kind: 'extension.moveKeyframe'
+    clipKey: string
+    extensionId: string
+    path: string
+    from: number
+    to: number
+  }
+  | { kind: 'extension.remove'; clipKey: string; extensionId: string; path: string }
   | { kind: 'object.setValue'; clipKey: string; path: string; value: JsonValue }
   | { kind: 'object.setKeyframes'; clipKey: string; path: string; keyframes: ObjectKeyframe[] }
   | { kind: 'object.addKeyframe'; clipKey: string; path: string; time: number; value: JsonValue }
@@ -488,17 +526,34 @@ function writeRequires(trigger: JsonObject, array: JsonValue[]): void {
   trigger.requires = array
 }
 
+/**
+ * 诊断是否属于片段附件的根字段域：片段根下的 `clip_type` 键，或 `extensions` 子树。
+ *
+ * 只用路径边界判断（不是子串）：宿主对象路径 `objects.<path>` 即便含 `clip_type` /
+ * `extensions` 片段，也不是附件诊断，仍须阻断宿主编辑。
+ */
+function isAttachmentDiagnostic(clipPath: string, jsonPath: string): boolean {
+  const extensionsPath = memberPath(clipPath, 'extensions')
+  return jsonPath === memberPath(clipPath, 'clip_type')
+    || jsonPath === extensionsPath
+    || jsonPath.startsWith(`${extensionsPath}.`)
+}
+
 /** 严格读片段形状（命令写值前校验）；block 级问题 → 抛错。 */
 function readShape(ctx: ApplyContext, handle: ClipHandle): ClipShape {
+  const clipPath = handle.inline
+    ? `timeline.tracks[${handle.trackIndex}].clips[${handle.clipIndex}]`
+    : `clips[${handle.clipIndex}]`
   const result = readClip(handle.clip, {
     inline: handle.inline,
-    jsonPath: handle.inline
-      ? `timeline.tracks[${handle.trackIndex}].clips[${handle.clipIndex}]`
-      : `clips[${handle.clipIndex}]`,
+    jsonPath: clipPath,
     trackType: handle.trackType,
     catalog: ctx.catalog,
   })
-  const blocking = result.problems.filter((problem) => problem.severity === 'block')
+  const blocking = result.problems.filter((problem) => problem.severity === 'block'
+    // 附件（clip_type / extensions）自身的未知 / 作用域问题不阻断编辑：作者仍可修正
+    // 宿主字段或附件；附件错误由结构检查单独展示，且不删除原文。
+    && !isAttachmentDiagnostic(clipPath, problem.jsonPath))
   if (blocking.length > 0) {
     throw new CommandError(`片段结构不合法: ${blocking.map((problem) => problem.message).join('；')}`)
   }
@@ -708,6 +763,83 @@ function propertyForWrite(
   }
   const property = propertyOf(handle.clip, path)
   return { property, object: animObjectOf(property), def }
+}
+
+/** 附件相关命令的结构门槛（与宿主写命令一致：附件自身错误不阻断修正）。 */
+function readShapeForAttachments(ctx: ApplyContext, handle: ClipHandle): ClipShape {
+  return readShape(ctx, handle)
+}
+
+/** 断言扩展 id 形态（`TrackRegistry.EXTENSION_ID`）。 */
+function assertExtensionId(id: string): void {
+  if (!CLIP_EXTENSION_ID_PATTERN.test(id)) {
+    throw new CommandError(`扩展 id 不合法: ${id}（需匹配 modid:name）`)
+  }
+}
+
+/**
+ * 当前片段里某个扩展 id 的登记项：
+ * - 与 `clip_type` 同名 → 片段类型自身的对象载荷；
+ * - 其余 → 该轨道的对象扩展，且必须适用于当前 `clip_type`（普通扩展只能挂普通片段）。
+ */
+function extensionRegistration(
+  ctx: ApplyContext,
+  handle: ClipHandle,
+  extensionId: string,
+): ClipRegistrationCatalog {
+  const clipType = selectedClipType(handle.clip)
+  if (clipType !== undefined && extensionId === clipType) {
+    const lookup = resolveClipType(ctx.catalog, handle.trackType, extensionId)
+    if (!lookup.ok) {
+      throw new CommandError(lookup.diagnostic)
+    }
+    return lookup.value
+  }
+  const lookup = resolveClipExtension(ctx.catalog, handle.trackType, extensionId, clipType ?? null)
+  if (!lookup.ok) {
+    throw new CommandError(lookup.diagnostic)
+  }
+  return lookup.value
+}
+
+/** 取 / 建 `extensions.<id>` 载荷对象（不复用属性的 `value/keyframes` 校验）。 */
+function extensionPayloadOf(clip: JsonObject, extensionId: string, create: boolean): JsonObject {
+  const current = clip.extensions
+  if (current === undefined) {
+    if (!create) {
+      throw new CommandError(`扩展未启用: ${extensionId}`)
+    }
+    const created: JsonObject = {}
+    clip.extensions = created
+    const payload: JsonObject = {}
+    created[extensionId] = payload
+    return payload
+  }
+  if (!isJsonObject(current)) {
+    throw new CommandError('extensions 不是对象')
+  }
+  const existing = current[extensionId]
+  if (existing === undefined) {
+    if (!create) {
+      throw new CommandError(`扩展未启用: ${extensionId}`)
+    }
+    const payload: JsonObject = {}
+    current[extensionId] = payload
+    return payload
+  }
+  if (!isJsonObject(existing)) {
+    throw new CommandError(`扩展载荷不是对象: ${extensionId}`)
+  }
+  return existing
+}
+
+/** 扩展载荷里的对象声明（未登记路径直接拒绝）。 */
+function extensionDefOf(ctx: ApplyContext, handle: ClipHandle, extensionId: string, path: string): FieldEntry {
+  const def = ctx.catalog.clipObjectDef(handle.trackType, extensionId, path)
+  if (def === undefined) {
+    throw new CommandError(`未登记的对象路径: ${path}（扩展 ${extensionId}）`)
+  }
+  return def
 }
 
 /** 删除数组元素（从后往前调用，避免索引漂移）。 */
@@ -975,6 +1107,7 @@ export function applyCommand(ctx: ApplyContext, command: DocCommand): ApplyResul
         command.splitTime,
         idBase === undefined ? undefined : (suffix) => uniqueClipId(`${idBase}_${suffix}`, used),
       )
+      partitionAttachmentKeyframes(split.left, split.right, command.splitTime - clipStartOf(clip))
       const array = clipArray(ctx, handle)
       const index = array.indexOf(clip)
       if (index < 0) {
@@ -1434,6 +1567,157 @@ export function applyCommand(ctx: ApplyContext, command: DocCommand): ApplyResul
           setAtPath(ctx.doc.root, site.path, command.value)
         }
       }
+      return { warnings }
+    }
+    case 'clip.setClipType': {
+      const handle = requireHandle(ctx, command.clipKey)
+      readShapeForAttachments(ctx, handle)
+      if (command.clipType === null) {
+        delete handle.clip.clip_type
+        return { warnings }
+      }
+      if (!CLIP_EXTENSION_ID_PATTERN.test(command.clipType)) {
+        throw new CommandError(`片段类型 id 不合法: ${command.clipType}（需匹配 modid:name）`)
+      }
+      const lookup = resolveClipType(ctx.catalog, handle.trackType, command.clipType)
+      if (!lookup.ok) {
+        throw new CommandError(lookup.diagnostic)
+      }
+      if (lookup.value.kind !== 'clip_type') {
+        throw new CommandError(`${command.clipType} 不是片段类型`)
+      }
+      handle.clip.clip_type = command.clipType
+      return { warnings }
+    }
+    case 'extension.add': {
+      const handle = requireHandle(ctx, command.clipKey)
+      readShapeForAttachments(ctx, handle)
+      assertExtensionId(command.extensionId)
+      extensionRegistration(ctx, handle, command.extensionId)
+      extensionPayloadOf(handle.clip, command.extensionId, true)
+      return { warnings }
+    }
+    case 'extension.removeExtension': {
+      const handle = requireHandle(ctx, command.clipKey)
+      readShapeForAttachments(ctx, handle)
+      const extensions = handle.clip.extensions
+      if (extensions === undefined) {
+        throw new CommandError('片段没有 extensions')
+      }
+      if (!isJsonObject(extensions)) {
+        throw new CommandError('extensions 不是对象')
+      }
+      if (!Object.prototype.hasOwnProperty.call(extensions, command.extensionId)) {
+        throw new CommandError(`扩展未启用: ${command.extensionId}`)
+      }
+      delete extensions[command.extensionId]
+      return { warnings }
+    }
+    case 'extension.setValue': {
+      const handle = requireHandle(ctx, command.clipKey)
+      if (!isValidObjectPath(command.path)) {
+        throw new CommandError(`非法属性路径: ${command.path}`)
+      }
+      readShapeForAttachments(ctx, handle)
+      extensionRegistration(ctx, handle, command.extensionId)
+      const def = extensionDefOf(ctx, handle, command.extensionId, command.path)
+      assertValueWritable(def, command.path, command.value, def.type === 'nullable_float')
+      const payload = extensionPayloadOf(handle.clip, command.extensionId, true)
+      const existing = payload[command.path]
+      if (existing !== undefined && !isJsonObject(existing)) {
+        throw new CommandError(`扩展属性 ${command.path} 不是对象`)
+      }
+      const object = animObjectOf(isJsonObject(existing) ? existing : {})
+      object.value = cloneJson(command.value)
+      payload[command.path] = writeAnimObject(object)
+      return { warnings }
+    }
+    case 'extension.setKeyframes': {
+      const handle = requireHandle(ctx, command.clipKey)
+      if (!isValidObjectPath(command.path)) {
+        throw new CommandError(`非法属性路径: ${command.path}`)
+      }
+      readShapeForAttachments(ctx, handle)
+      extensionRegistration(ctx, handle, command.extensionId)
+      const def = extensionDefOf(ctx, handle, command.extensionId, command.path)
+      assertKeyframesWritable(def, command.path, command.keyframes)
+      const payload = extensionPayloadOf(handle.clip, command.extensionId, true)
+      const existing = payload[command.path]
+      if (existing !== undefined && !isJsonObject(existing)) {
+        throw new CommandError(`扩展属性 ${command.path} 不是对象`)
+      }
+      const object = animObjectOf(isJsonObject(existing) ? existing : {})
+      object.keyframes = command.keyframes.map((frame) => ({ time: frame.time, value: cloneJson(frame.value) }))
+      payload[command.path] = writeAnimObject(object)
+      return { warnings }
+    }
+    case 'extension.addKeyframe': {
+      const handle = requireHandle(ctx, command.clipKey)
+      if (!isValidObjectPath(command.path)) {
+        throw new CommandError(`非法属性路径: ${command.path}`)
+      }
+      readShapeForAttachments(ctx, handle)
+      extensionRegistration(ctx, handle, command.extensionId)
+      const def = extensionDefOf(ctx, handle, command.extensionId, command.path)
+      assertKeyframesAllowed(def, command.path)
+      assertValueWritable(def, `${command.path}.keyframes`, command.value, def.type === 'nullable_float')
+      const payload = extensionPayloadOf(handle.clip, command.extensionId, true)
+      const existing = payload[command.path]
+      if (existing !== undefined && !isJsonObject(existing)) {
+        throw new CommandError(`扩展属性 ${command.path} 不是对象`)
+      }
+      const object = animObjectOf(isJsonObject(existing) ? existing : {})
+      object.keyframes = insertKeyframe(object.keyframes ?? [], command.time, command.value)
+      payload[command.path] = writeAnimObject(object)
+      return { warnings }
+    }
+    case 'extension.removeKeyframe': {
+      const handle = requireHandle(ctx, command.clipKey)
+      if (!isValidObjectPath(command.path)) {
+        throw new CommandError(`非法属性路径: ${command.path}`)
+      }
+      readShapeForAttachments(ctx, handle)
+      extensionRegistration(ctx, handle, command.extensionId)
+      const def = extensionDefOf(ctx, handle, command.extensionId, command.path)
+      const payload = extensionPayloadOf(handle.clip, command.extensionId, false)
+      const existing = payload[command.path]
+      if (!isJsonObject(existing)) {
+        throw new CommandError(`扩展属性不存在: ${command.path}`)
+      }
+      const object = animObjectOf(existing)
+      const next = removeKeyframe(object.keyframes ?? [], command.time)
+      if (def.mode === 'event' && next.length === 0) {
+        throw new CommandError(`${command.path}: mode=event 必须有 keyframes（不能删除最后一帧）`)
+      }
+      object.keyframes = next
+      payload[command.path] = writeAnimObject(object)
+      return { warnings }
+    }
+    case 'extension.moveKeyframe': {
+      const handle = requireHandle(ctx, command.clipKey)
+      if (!isValidObjectPath(command.path)) {
+        throw new CommandError(`非法属性路径: ${command.path}`)
+      }
+      readShapeForAttachments(ctx, handle)
+      extensionRegistration(ctx, handle, command.extensionId)
+      const payload = extensionPayloadOf(handle.clip, command.extensionId, false)
+      const existing = payload[command.path]
+      if (!isJsonObject(existing)) {
+        throw new CommandError(`扩展属性不存在: ${command.path}`)
+      }
+      const object = animObjectOf(existing)
+      object.keyframes = moveKeyframe(object.keyframes ?? [], command.from, command.to)
+      payload[command.path] = writeAnimObject(object)
+      return { warnings }
+    }
+    case 'extension.remove': {
+      const handle = requireHandle(ctx, command.clipKey)
+      readShapeForAttachments(ctx, handle)
+      const payload = extensionPayloadOf(handle.clip, command.extensionId, false)
+      if (!Object.prototype.hasOwnProperty.call(payload, command.path)) {
+        throw new CommandError(`扩展属性不存在: ${command.path}`)
+      }
+      delete payload[command.path]
       return { warnings }
     }
     case 'object.setValue': {

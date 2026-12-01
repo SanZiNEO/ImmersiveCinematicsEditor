@@ -200,15 +200,18 @@ async function main(): Promise<void> {
   }
   expectEqual('tracks.objects 合计', objectTotal, 352)
 
-  expectEqual('sealed.triggers.types.length', sealed.triggers.types.length, 27)
-  expectEqual('Object.keys(sealed.triggers.conditions).length', Object.keys(sealed.triggers.conditions).length, 27)
+  expectEqual('sealed.triggers.types.length', sealed.triggers.types.length, 28)
+  expectEqual('Object.keys(sealed.triggers.conditions).length', Object.keys(sealed.triggers.conditions).length, 28)
   expectEqual('sealed.triggers.triggerFields.length', sealed.triggers.triggerFields.length, 2)
   expectEqual('Object.keys(sealed.models).length', Object.keys(sealed.models).length, 11)
   expectEqual('Object.keys(sealed.curveTypes).length', Object.keys(sealed.curveTypes).length, 11)
 
   const expectedSections: Record<string, number> = {
-    clips: 5,
+    clips: 7,
     'clips.exit': 3,
+    clip_extensions: 2,
+    judgment: 2,
+    'judgment.conditions': 2,
     rules: 4,
     'rules.policy': 6,
     rule_bindings: 7,
@@ -425,7 +428,7 @@ async function main(): Promise<void> {
   )
 
   const clips = index.scriptSection('clips') ?? []
-  expectEqual("scriptSection('clips').length", clips.length, 5)
+  expectEqual("scriptSection('clips').length", clips.length, 7)
   expectEqual("scriptSection('clips')[1].enumValues", clips[1]?.enumValues, [
     'CAMERA', 'LETTERBOX', 'AUDIO', 'EVENT', 'MOD_EVENT', 'OVERLAY', 'ADJUST',
   ])

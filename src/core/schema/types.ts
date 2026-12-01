@@ -80,15 +80,54 @@ export interface CurveParamEntry {
   sourceRef: string
 }
 
+/** 片段注册种类：`clip_type` 声明一个新的片段类型，`extension` 给既有片段追加对象。 */
+export type ClipRegistrationKind = 'clip_type' | 'extension'
+
+/** 片段注册作用域：`ordinary_clip` = 普通片段，`clip_type` = 指定片段类型。 */
+export type ClipRegistrationScope = 'ordinary_clip' | 'clip_type'
+
+/**
+ * 第三方片段注册（`SchemaExporter.exportClipRegistrations`）。
+ *
+ * `objects` 与内置轨道 `TrackCatalog.objects` 同构（`ObjectDef` 的缺省值 / 范围 / 依赖 /
+ * `section` 等）；`scope=ordinary_clip` 时 `clipType` 为 `null`，`clip_type` 注册的
+ * `clipType` 恒等于自身 `id`。
+ */
+export interface ClipRegistrationCatalog {
+  id: string
+  kind: ClipRegistrationKind
+  scope: ClipRegistrationScope
+  clipType: string | null
+  objects: FieldEntry[]
+}
+
+/** 第三方判定注册（`triggers.judgments`）：id → 参数 `ObjectDef` 表。 */
+export interface JudgmentCatalog {
+  id: string
+  args: FieldEntry[]
+}
+
 export interface TrackCatalog {
   playControl: FieldEntry[]
   objects: FieldEntry[]
+  /**
+   * 片段类型注册（additive）：`<id>` → 声明。旧 schema / 旧快照可以没有该键；
+   * 本仓库构建与 `schema.get` 转换恒给出记录（无注册时为空表）。
+   */
+  clipTypes?: Record<string, ClipRegistrationCatalog>
+  /** 对象扩展注册（additive）：`<id>` → 声明；缺失语义同 `clipTypes`。 */
+  extensions?: Record<string, ClipRegistrationCatalog>
 }
 
 export interface TriggerCatalog {
   types: string[]
   conditions: Record<string, FieldEntry[]>
   triggerFields: FieldEntry[]
+  /**
+   * 判定注册（additive）：`<id>` → 参数表。旧 schema / 旧快照可以没有该键；
+   * 本仓库构建与 `schema.get` 转换恒给出记录（无注册时为空表）。
+   */
+  judgments?: Record<string, JudgmentCatalog>
 }
 
 export interface ModelCatalog {

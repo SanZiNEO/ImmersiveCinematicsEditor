@@ -11,8 +11,9 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
-import { DOCUMENT_SERVICE } from '../../../workbench/api/tokens.ts'
+import { DOCUMENT_SERVICE, CATALOG_SERVICE } from '../../../workbench/api/tokens.ts'
 import type { DocumentService, CommitOutcome } from '../../../workbench/api/documents.ts'
+import type { CatalogIndex } from '../../../core/schema/index.ts'
 import type { JsonObject } from '../../../core/doc/types.ts'
 import { isJsonObject } from '../../../core/doc/json.ts'
 import type { DocCommand } from '../../../core/doc/commands.ts'
@@ -57,6 +58,11 @@ import { buildPanelTriggers, type PanelScriptContext } from '../panels/triggerPa
 const ctx = usePanelContext()
 const revision = usePanelRevision(ctx)
 const documentService: DocumentService | null = ctx.services.get(DOCUMENT_SERVICE) ?? null
+const catalog: CatalogIndex | undefined = ctx.services.get(CATALOG_SERVICE)
+const judgments = computed(() => {
+  void revision.value
+  return catalog?.judgments() ?? []
+})
 
 // ── 现算模型（不缓存文档副本）───────────────────────────────────────────────────
 
@@ -70,7 +76,7 @@ const clips = computed(() => {
   return documentService?.clips() ?? []
 })
 
-const model = computed<BehaviorModel>(() => buildBehaviorModel(root.value, clips.value))
+const model = computed<BehaviorModel>(() => buildBehaviorModel(root.value, clips.value, judgments.value))
 
 const metaObject = computed<JsonObject | null>(() => {
   void revision.value
@@ -91,6 +97,7 @@ const scriptContext = computed<PanelScriptContext>(() => {
     selfScriptId,
     knownScriptIds: [...counts.keys()],
     ambiguousScriptIds: [...counts].filter(([, count]) => count > 1).map(([id]) => id),
+    judgments: judgments.value,
   }
 })
 
@@ -541,6 +548,7 @@ function handleRemoveBinding(): void {
           :draft="draft"
           :refs="model.refs"
           :model="model"
+          :judgments="judgments"
           @apply="onApply"
           @discard="discardDraft"
           @duplicate="handleDuplicateRule"

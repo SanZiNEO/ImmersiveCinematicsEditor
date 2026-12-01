@@ -21,11 +21,13 @@ export const ZH: Record<string, string> = {
 
   'schema.notice.cancelled': '已取消选择，保留上一次成功结果。',
   'schema.notice.retained': '以下为上一次成功导入的结果。',
+  'schema.notice.busy': '上一次导入尚未完成，本次请求未执行；当前目录保持不变。',
   'schema.unknown': '未知',
 
   'schema.bridge.unavailable': '当前为浏览器预览，无法访问本地文件。请在桌面应用（Electron）中导入 Schema。',
   'schema.baseline.loading': '正在准备本地对账基准…',
   'schema.baseline.missing': '本地对账基准不可用：未注入字段目录服务。',
+  'schema.session.missing': 'Schema 导入会话不可用，无法激活字段目录。',
 
   'schema.workspace.root': '工作区：{root}',
   'schema.workspace.hint': '文件选择器默认定位：{path}',
@@ -116,11 +118,13 @@ export const EN: Record<string, string> = {
 
   'schema.notice.cancelled': 'Selection cancelled; the last successful result is retained.',
   'schema.notice.retained': 'Showing the last successful import.',
+  'schema.notice.busy': 'A previous import is still running; this request was not applied and the active catalog is unchanged.',
   'schema.unknown': 'Unknown',
 
   'schema.bridge.unavailable': 'This is the browser preview and cannot access local files. Import the schema in the desktop (Electron) app.',
   'schema.baseline.loading': 'Preparing the local reconcile baseline…',
   'schema.baseline.missing': 'Local reconcile baseline unavailable: the field catalog service is not injected.',
+  'schema.session.missing': 'Schema import session unavailable; the field catalog cannot be activated.',
 
   'schema.workspace.root': 'Workspace: {root}',
   'schema.workspace.hint': 'The file picker defaults to: {path}',

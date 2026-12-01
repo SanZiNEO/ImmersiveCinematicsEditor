@@ -11,7 +11,7 @@
  * 工作台其它部分只 depend on `api/`，不在这里之外 new 具体实现。
  */
 import type { CatalogIndex } from '../../core/schema/index.ts'
-import { buildCatalog, indexCatalog } from '../../core/schema/index.ts'
+import { buildCatalog } from '../../core/schema/index.ts'
 import type { FieldCatalog } from '../../core/schema/types.ts'
 import type { DocTransport } from '../../core/doc/io.ts'
 import type { JsonValue } from '../../core/doc/types.ts'
@@ -25,6 +25,7 @@ import type { LayoutFile } from '../api/layout.ts'
 import type { ServiceRegistry } from '../api/services.ts'
 import {
   CATALOG_SERVICE,
+  CATALOG_SESSION_SERVICE,
   COMMAND_SERVICE,
   DIAGNOSTICS_SERVICE,
   DIALOG_STACK,
@@ -46,6 +47,7 @@ import {
   PREFERENCES_SERVICE,
   PREVIEW_SERVICE,
   RESOURCE_SERVICE,
+  SCHEMA_SESSION_SERVICE,
   SCRIPT_MUTATION_SERVICE,
   SELECTION_SERVICE,
   SETTINGS_REGISTRY,
@@ -81,6 +83,7 @@ import { createHost } from '../host/createHost.ts'
 import { WebUiClient } from '../host/webui/WebUiClient.ts'
 import { WebUiTransport } from '../host/webui/WebUiTransport.ts'
 import { DocumentServiceImpl } from './DocumentServiceImpl.ts'
+import { SchemaCatalogSession, SchemaSession } from './schemaSession.ts'
 import { ResourceServiceImpl } from './ResourceServiceImpl.ts'
 import { SelectionServiceImpl } from './SelectionServiceImpl.ts'
 import { StatusServiceImpl } from './StatusServiceImpl.ts'
@@ -137,8 +140,13 @@ export class WorkbenchApp {
   readonly diagnostics: DiagnosticSink
   readonly services: ServiceRegistry
   readonly host: HostPort
+  /** 稳定活动索引：Schema 导入发布后方法委托新目录，对象身份不变。 */
   readonly catalog: CatalogIndex
-  /** 原始字段目录：Schema 对账的只读基准，与 `catalog` 同源。 */
+  /** 活动目录会话（`catalog` 的稳定 facade；提供 `.revision` / `.subscribe`）。 */
+  readonly schemaCatalog: SchemaCatalogSession
+  /** Schema 导入 / 发布唯一入口（Schema 页与命令面共用）。 */
+  readonly schemaSession: SchemaSession
+  /** 内置原始字段目录：Schema 对账的只读基线，永远不被导入改写。 */
   readonly fieldCatalog: FieldCatalog
   readonly preferences: PreferencesStore
   readonly themes: ThemeRegistry
@@ -184,7 +192,10 @@ export class WorkbenchApp {
     this.diagnostics = new DiagnosticsStore()
     this.host = options.host ?? createHost()
     this.fieldCatalog = buildCatalog('editor-04')
-    this.catalog = indexCatalog(this.fieldCatalog)
+    // 稳定 facade：DocumentServiceImpl / CATALOG_SERVICE / 面板都拿同一个对象，
+    // Schema 导入只在 facade 内替换当前索引，不 remove / re-provide、不重建工作台。
+    this.schemaCatalog = new SchemaCatalogSession(this.fieldCatalog, this.diagnostics)
+    this.catalog = this.schemaCatalog.index
 
     this.preferences = new PreferencesStore({
       storage: this.host.storage,
@@ -273,7 +284,11 @@ export class WorkbenchApp {
     this.scriptSource = scriptSource
 
     this.graphLayout = new GraphLayoutStore({ storage: this.host.storage })
-    this.graph = new ScriptGraphService({ source: scriptSource, catalog: this.catalog })
+    this.graph = new ScriptGraphService({
+      source: scriptSource,
+      catalog: this.catalog,
+      diagnostics: this.diagnostics,
+    })
 
     // 文档 IO：文件走工作区，播放/预览走模组（游戏没运行就只读写文件）。
     const liveTransport: DocTransport & ValidationTransport = new WorkspaceDocTransport({
@@ -350,6 +365,14 @@ export class WorkbenchApp {
     this.plugins = new PluginRegistry({
       diagnostics: this.diagnostics,
       host: this.pluginHost,
+    })
+
+    this.schemaSession = new SchemaSession({
+      baseline: this.fieldCatalog,
+      catalog: this.schemaCatalog,
+      documents: this.documents,
+      graph: this.graph,
+      mutations: this.mutations,
     })
 
     void options
@@ -448,6 +471,8 @@ export class WorkbenchApp {
     this.serviceRegistry.provide(DOCUMENT_COMMANDS, this.documents)
     this.serviceRegistry.provide(SELECTION_SERVICE, this.selection)
     this.serviceRegistry.provide(CATALOG_SERVICE, this.catalog)
+    this.serviceRegistry.provide(CATALOG_SESSION_SERVICE, this.schemaCatalog)
+    this.serviceRegistry.provide(SCHEMA_SESSION_SERVICE, this.schemaSession)
     this.serviceRegistry.provide(FIELD_CATALOG, this.fieldCatalog)
     this.serviceRegistry.provide(RESOURCE_SERVICE, this.resources)
     this.serviceRegistry.provide(GRAPH_SERVICE, this.graph)

@@ -1,0 +1,29 @@
+{
+  "meta": {},
+  "tracks": {
+    "CAMERA": {
+      "clipTypes": {
+        "modid:film": {
+          "id": "modid:film",
+          "kind": "clip_type",
+          "scope": "clip_type",
+          "clipType": "modid:film",
+          "objects": {}
+        }
+      },
+      "extensions": {
+        "modid:grain": {
+          "id": "modid:grain",
+          "kind": "extension",
+          "scope": "clip_type",
+          "clipType": "modid:missing",
+          "objects": {}
+        }
+      }
+    }
+  },
+  "triggers": {},
+  "models": {},
+  "curveTypes": {},
+  "script_structure": {}
+}

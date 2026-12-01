@@ -7,24 +7,34 @@ import { computed, ref } from 'vue'
 import type { JsonObject } from '../../../core/doc/types.ts'
 import { isJsonArray, cloneJson } from '../../../core/doc/json.ts'
 import { CONDITION_DEPTH_MAX, conditionRole, describeTriggerCondition } from '../../../features/behavior/triggerConditions.ts'
-import { triggerTypeInfo, isBuiltinRequirement } from '../../../core/schema/catalog/behaviorTriggers.ts'
+import {
+  JUDGMENT_TYPE,
+  describeJudgmentData,
+  replaceJsonObject,
+  triggerTypeInfoWithJudgment,
+} from '../../../features/behavior/judgment.ts'
+import type { JudgmentCatalog } from '../../../core/schema/types.ts'
+import { isBuiltinRequirement } from '../../../core/schema/catalog/behaviorTriggers.ts'
 import { childTypeGroups } from '../panels/triggerPanelModel.ts'
 import ConditionLeafFields from './ConditionLeafFields.vue'
+import JudgmentFields from '../shared/JudgmentFields.vue'
 
 const props = defineProps<{
   list: JsonObject[]
   index: number
   depth: number
   windowTicks: number
+  judgments?: readonly JudgmentCatalog[]
 }>()
 
 const child = computed(() => props.list[props.index])
 const childType = computed(() => String(child.value.type ?? ''))
 const role = computed(() => conditionRole(childType.value))
-const info = computed(() => triggerTypeInfo(childType.value))
-const summary = computed(() =>
-  describeTriggerCondition({ type: childType.value, conditions: conditionsOf(child.value) }),
-)
+const info = computed(() => triggerTypeInfoWithJudgment(childType.value))
+const judgments = computed<readonly JudgmentCatalog[]>(() => props.judgments ?? [])
+const summary = computed(() => role.value === 'judgment'
+  ? describeJudgmentData(conditionsOf(child.value), judgments.value)
+  : describeTriggerCondition({ type: childType.value, conditions: conditionsOf(child.value) }))
 
 const groups = childTypeGroups()
 const addDisabled = computed(() => props.depth + 1 > CONDITION_DEPTH_MAX)
@@ -56,6 +66,10 @@ function makeChild(type: string): JsonObject {
     return { type, conditions: { script: '' } }
   }
   return { type, conditions: {} }
+}
+
+function setJudgmentData(next: JsonObject): void {
+  replaceJsonObject(ensureConditions(child.value), next)
 }
 
 function addChild(type: string): void {
@@ -113,8 +127,15 @@ function isEventDisabled(type: string): boolean {
       </span>
     </div>
 
+    <JudgmentFields
+      v-if="role === 'judgment'"
+      :data="conditionsOf(child)"
+      :judgments="judgments"
+      @update:data="setJudgmentData"
+    />
+
     <ConditionLeafFields
-      v-if="role !== 'combinator' && role !== 'prerequisite'"
+      v-else-if="role !== 'combinator' && role !== 'prerequisite'"
       :conditions="conditionsOf(child)"
       :type="childType"
       :info="info ?? undefined"
@@ -140,6 +161,7 @@ function isEventDisabled(type: string): boolean {
         :index="childIndex"
         :depth="depth + 1"
         :window-ticks="windowTicks"
+        :judgments="judgments"
       />
       <div class="condition-row__add">
         <select v-model="newChildType" class="condition-row__select">

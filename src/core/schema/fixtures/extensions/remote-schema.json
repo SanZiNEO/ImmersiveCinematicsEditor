@@ -1,0 +1,370 @@
+{
+  "meta": {
+    "id": {
+      "type": "string",
+      "default": "untitled",
+      "required": true,
+      "enumValues": [],
+      "section": "info"
+    }
+  },
+  "tracks": {
+    "CAMERA": {
+      "playControl": {},
+      "objects": {
+        "position.x": {
+          "path": "position.x",
+          "mode": "animated",
+          "type": "float",
+          "interp": "linear",
+          "default": 0,
+          "required": false,
+          "enumValues": [],
+          "nullable": false,
+          "min": null,
+          "max": null,
+          "requires": null,
+          "section": "position",
+          "group": "position",
+          "appliesTo": [],
+          "labelKey": null,
+          "unit": null
+        }
+      },
+      "clipTypes": {
+        "modid:film": {
+          "id": "modid:film",
+          "kind": "clip_type",
+          "scope": "clip_type",
+          "clipType": "modid:film",
+          "objects": {
+            "grain": {
+              "path": "grain",
+              "mode": "animated",
+              "type": "float",
+              "interp": "linear",
+              "default": 0.25,
+              "required": false,
+              "enumValues": [],
+              "nullable": false,
+              "min": 0,
+              "max": 1,
+              "requires": null,
+              "section": "film",
+              "group": null,
+              "appliesTo": [],
+              "labelKey": null,
+              "unit": null
+            },
+            "grain_mode": {
+              "path": "grain_mode",
+              "mode": "value",
+              "type": "enum",
+              "interp": "none",
+              "default": "soft",
+              "required": false,
+              "enumValues": ["soft", "hard"],
+              "nullable": false,
+              "min": null,
+              "max": null,
+              "requires": null,
+              "section": "film",
+              "group": null,
+              "appliesTo": [],
+              "labelKey": null,
+              "unit": null
+            }
+          }
+        }
+      },
+      "extensions": {
+        "modid:grain_boost": {
+          "id": "modid:grain_boost",
+          "kind": "extension",
+          "scope": "clip_type",
+          "clipType": "modid:film",
+          "objects": {
+            "boost": {
+              "path": "boost",
+              "mode": "animated",
+              "type": "float",
+              "interp": "linear",
+              "default": 1,
+              "required": false,
+              "enumValues": [],
+              "nullable": false,
+              "min": 0,
+              "max": 4,
+              "requires": "boost_mode=hard",
+              "section": "film",
+              "group": null,
+              "appliesTo": [],
+              "labelKey": null,
+              "unit": null
+            },
+            "boost_mode": {
+              "path": "boost_mode",
+              "mode": "value",
+              "type": "enum",
+              "interp": "none",
+              "default": "soft",
+              "required": false,
+              "enumValues": ["soft", "hard"],
+              "nullable": false,
+              "min": null,
+              "max": null,
+              "requires": null,
+              "section": "film",
+              "group": null,
+              "appliesTo": [],
+              "labelKey": null,
+              "unit": null
+            }
+          }
+        },
+        "modid:frame": {
+          "id": "modid:frame",
+          "kind": "extension",
+          "scope": "ordinary_clip",
+          "clipType": null,
+          "objects": {
+            "frame_style": {
+              "path": "frame_style",
+              "mode": "value",
+              "type": "enum",
+              "interp": "none",
+              "default": "none",
+              "required": false,
+              "enumValues": ["none", "thick"],
+              "nullable": false,
+              "min": null,
+              "max": null,
+              "requires": null,
+              "section": "frame",
+              "group": null,
+              "appliesTo": [],
+              "labelKey": null,
+              "unit": null
+            }
+          }
+        }
+      }
+    }
+  },
+  "triggers": {
+    "types": ["login", "judgment", "all_of", "any"],
+    "conditions": {
+      "login": {},
+      "judgment": {
+        "id": {
+          "type": "string",
+          "default": null,
+          "required": true,
+          "enumValues": [],
+          "section": ""
+        },
+        "args": {
+          "type": "object",
+          "default": null,
+          "required": false,
+          "enumValues": [],
+          "section": ""
+        }
+      },
+      "all_of": {},
+      "any": {}
+    },
+    "judgments": {
+      "modid:has_flag": {
+        "flag": {
+          "path": "flag",
+          "mode": "value",
+          "type": "string",
+          "interp": "none",
+          "default": "",
+          "required": true,
+          "enumValues": [],
+          "nullable": false,
+          "min": null,
+          "max": null,
+          "requires": null,
+          "section": null,
+          "group": null,
+          "appliesTo": [],
+          "labelKey": null,
+          "unit": null
+        },
+        "threshold": {
+          "path": "threshold",
+          "mode": "value",
+          "type": "float",
+          "interp": "none",
+          "default": 0.5,
+          "required": false,
+          "enumValues": [],
+          "nullable": false,
+          "min": 0,
+          "max": 1,
+          "requires": null,
+          "section": null,
+          "group": null,
+          "appliesTo": [],
+          "labelKey": null,
+          "unit": null
+        }
+      }
+    },
+    "triggerFields": {
+      "id": {
+        "type": "string",
+        "default": null,
+        "required": false,
+        "enumValues": [],
+        "section": "info"
+      }
+    }
+  },
+  "models": {},
+  "curveTypes": {},
+  "script_structure": {
+    "clips": {
+      "id": {
+        "type": "string",
+        "default": null,
+        "required": false,
+        "enumValues": [],
+        "doc": "片段 id"
+      },
+      "track": {
+        "type": "string",
+        "default": null,
+        "required": true,
+        "enumValues": ["CAMERA"],
+        "doc": "轨道类型"
+      },
+      "clip_type": {
+        "type": "string",
+        "default": null,
+        "required": false,
+        "enumValues": ["modid:film"],
+        "doc": "已注册片段类型 id"
+      },
+      "duration": {
+        "type": "number",
+        "default": null,
+        "required": true,
+        "enumValues": [],
+        "doc": "片段时长"
+      },
+      "objects": {
+        "type": "object",
+        "default": null,
+        "required": true,
+        "enumValues": [],
+        "doc": "采样属性对象"
+      },
+      "extensions": {
+        "type": "object",
+        "default": null,
+        "required": false,
+        "enumValues": [],
+        "doc": "扩展载荷"
+      },
+      "exit": {
+        "type": "object",
+        "default": null,
+        "required": false,
+        "enumValues": [],
+        "doc": "出口策略"
+      }
+    },
+    "clip_extensions": {
+      "clip_type": {
+        "type": "string",
+        "default": null,
+        "required": false,
+        "enumValues": ["modid:film"],
+        "doc": "已注册片段类型 id"
+      },
+      "extensions": {
+        "type": "object",
+        "default": null,
+        "required": false,
+        "enumValues": [],
+        "doc": "扩展载荷"
+      }
+    },
+    "paths": {},
+    "rules": {},
+    "rule_bindings": {},
+    "judgment": {
+      "type": {
+        "type": "string",
+        "default": null,
+        "required": true,
+        "enumValues": ["judgment"],
+        "doc": "判定叶子节点类型"
+      },
+      "conditions": {
+        "type": "object",
+        "default": null,
+        "required": true,
+        "enumValues": [],
+        "doc": "判定引用与参数",
+        "fields": {
+          "id": {
+            "type": "string",
+            "default": null,
+            "required": true,
+            "enumValues": [],
+            "doc": "已注册判定 id"
+          },
+          "args": {
+            "type": "object",
+            "default": null,
+            "required": false,
+            "enumValues": [],
+            "doc": "静态参数"
+          }
+        }
+      }
+    },
+    "condition_fact_types": {
+      "clip_fact": {
+        "clip": {
+          "type": "string",
+          "default": null,
+          "required": true,
+          "enumValues": [],
+          "doc": "片段 id"
+        },
+        "fact": {
+          "type": "string",
+          "default": null,
+          "required": true,
+          "enumValues": ["started", "completed"],
+          "doc": "事实"
+        }
+      },
+      "rule_fact": {
+        "binding": {
+          "type": "string",
+          "default": null,
+          "required": true,
+          "enumValues": [],
+          "doc": "绑定 id"
+        },
+        "fact": {
+          "type": "string",
+          "default": null,
+          "required": true,
+          "enumValues": ["succeeded", "action_completed"],
+          "doc": "事实"
+        }
+      }
+    },
+    "action_types": ["camera_set", "overlay_set", "adjust_set", "goto_clip"],
+    "exit_kinds": ["continue", "goto", "return", "end_execution", "end_script"],
+    "schedule_kinds": ["clip_start", "clip_complete", "local_time", "delay", "fact"]
+  }
+}

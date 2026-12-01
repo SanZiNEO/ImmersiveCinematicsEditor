@@ -38,6 +38,7 @@ import type {
   DocIssue,
   JsonObject,
   ScriptDoc,
+  ResourceCheckState,
   Selection,
   SessionState,
   TransportState,
@@ -50,6 +51,14 @@ interface DocSnapshot {
   clipAuthoring: Record<string, AuthoringState>
   /** 结构位置 → clipKey（撤销 / 重做精确恢复身份）。 */
   keys: Array<{ location: string; key: string }>
+}
+
+/** 目录派生计算的结果：先算后换，用于原子切换目录。 */
+interface DerivedComputation {
+  contentEnd: number | null
+  infinite: boolean
+  localIssues: DocIssue[]
+  resourceCheck: ResourceCheckState
 }
 
 /** 变更事件（订阅者用于调度预览推送 / script.validate）。 */
@@ -92,8 +101,8 @@ export interface CommitResult {
 
 /** 文档 store：唯一的写入口。 */
 export class DocStore {
-  private readonly catalog: CatalogIndex
-  private readonly metaKeys: readonly string[]
+  private catalog: CatalogIndex
+  private metaKeys: readonly string[]
   private readonly snapshotLimit: number
   private readonly listeners = new Set<(event: StoreEvent, store: DocStore) => void>()
 
@@ -244,6 +253,27 @@ export class DocStore {
     this.recomputeDerived()
     this.emit('external')
     return true
+  }
+
+  /**
+   * 目录切换事务（会话内导入发布）。
+   *
+   * 可失败的派生计算（结构验证 / 资源检查 / 末端推导）全部先算完且不碰活动状态；
+   * 返回的提交函数只替换 `catalog` / `metaKeys` / derived 结果，同步且不抛错。
+   * **不**碰当前文档、选择、播放头、撤销栈、脏标记或修订号，也不发 store 事件。
+   */
+  prepareCatalog(catalog: CatalogIndex, metaKeys: readonly string[]): () => void {
+    const derived = this.computeDerived(catalog, metaKeys)
+    return () => {
+      this.catalog = catalog
+      this.metaKeys = metaKeys
+      this.applyDerived(derived)
+    }
+  }
+
+  /** 一次性切换目录；语义等同 `prepareCatalog(...)()`，先算后换。 */
+  setCatalog(catalog: CatalogIndex, metaKeys: readonly string[]): void {
+    this.prepareCatalog(catalog, metaKeys)()
   }
 
   /** 目录指纹钉住（打开 / 重绑时由 binding / io 写入；不写进脚本）。 */
@@ -636,29 +666,45 @@ export class DocStore {
     return this.trackView('AUDIO', index).muted
   }
 
-  /** 重新计算 derived 层（结构 issue + 有限末端）。 */
+  /** 重新计算 derived 层（结构 issue + 有限末端）；先算后换，失败不改旧结果。 */
   recomputeDerived(): void {
+    this.applyDerived(this.computeDerived(this.catalog, this.metaKeys))
+  }
+
+  private computeDerived(catalog: CatalogIndex, metaKeys: readonly string[]): DerivedComputation {
     const doc = this.current
     if (doc === null) {
-      this.derived.localIssues = []
-      this.derived.contentEnd = 0
-      this.derived.infinite = false
-      return
+      return {
+        localIssues: [],
+        contentEnd: 0,
+        infinite: false,
+        // 无文档时保持原资源检查状态（与原实现一致）。
+        resourceCheck: this.derived.resourceCheck,
+      }
     }
     const structuralIssues = validateStructure(doc, {
-      catalog: this.catalog,
-      metaKeys: this.metaKeys,
+      catalog,
+      metaKeys,
       registry: this.registry,
     })
     const resourceResult = validateResources(doc, this.resourceRoot, this.resourceExists)
-    this.derived.resourceCheck = {
-      checked: resourceResult.checked,
-      ...(resourceResult.skippedReason === undefined ? {} : { skippedReason: resourceResult.skippedReason }),
-    }
-    this.derived.localIssues = [...structuralIssues, ...resourceResult.issues]
     const content = deriveContent(doc)
-    this.derived.contentEnd = content.contentEnd
-    this.derived.infinite = content.infinite
+    return {
+      localIssues: [...structuralIssues, ...resourceResult.issues],
+      contentEnd: content.contentEnd,
+      infinite: content.infinite,
+      resourceCheck: {
+        checked: resourceResult.checked,
+        ...(resourceResult.skippedReason === undefined ? {} : { skippedReason: resourceResult.skippedReason }),
+      },
+    }
+  }
+
+  private applyDerived(computed: DerivedComputation): void {
+    this.derived.localIssues = computed.localIssues
+    this.derived.contentEnd = computed.contentEnd
+    this.derived.infinite = computed.infinite
+    this.derived.resourceCheck = computed.resourceCheck
   }
 
   private restore(snapshot: DocSnapshot): void {

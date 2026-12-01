@@ -14,6 +14,7 @@ import {
   type RuleFieldDef,
 } from '../../../core/schema/catalog/behaviorRules.ts'
 import type { BehaviorRefs } from '../../../core/schema/catalog/behaviorRules.ts'
+import type { JudgmentCatalog } from '../../../core/schema/types.ts'
 import {
   validateRuleDefinition,
   validatePolicy,
@@ -33,6 +34,7 @@ const props = defineProps<{
   draft: RecordDraft | null
   refs: BehaviorRefs
   model: BehaviorModel
+  judgments?: readonly JudgmentCatalog[]
   disabled?: boolean
 }>()
 
@@ -44,6 +46,8 @@ const emit = defineEmits<{
   migrate: [targetRuleId: string]
   locateBinding: [bindingId: string]
 }>()
+
+const judgments = computed<readonly JudgmentCatalog[]>(() => props.judgments ?? [])
 
 // ── 草稿体访问 ──────────────────────────────────────────────────────────────────
 
@@ -68,7 +72,7 @@ const mode = computed(() => (policy.value.mode === 'dwell' ? 'dwell' : 'enter'))
 const draftProblems = computed(() => {
   if (body.value === null) return []
   const index = props.row?.index ?? 0
-  return validateRuleDefinition(body.value, index, props.refs)
+  return validateRuleDefinition(body.value, index, props.refs, { judgments: judgments.value })
 })
 
 const policyProblems = computed(() => validatePolicy(policy.value, props.refs))
@@ -79,7 +83,11 @@ const timeoutActionProblems = computed(() =>
   validateActionList(onTimeoutActions.value, { refs: props.refs, timedOut: true, basePath: 'policy.on_timeout' }),
 )
 const conditionProblems = computed(() =>
-  validateRuleCondition(condition.value, { refs: props.refs, basePath: 'condition' }),
+  validateRuleCondition(condition.value, {
+    refs: props.refs,
+    basePath: 'condition',
+    judgments: judgments.value,
+  }),
 )
 
 // ── 草稿写入 ────────────────────────────────────────────────────────────────────
@@ -182,6 +190,7 @@ function setMigrationTarget(event: Event): void {
       <ConditionTreeEditor
         :condition="condition"
         :refs="refs"
+        :judgments="judgments"
         :disabled="disabled"
         @update:condition="setCondition"
       />

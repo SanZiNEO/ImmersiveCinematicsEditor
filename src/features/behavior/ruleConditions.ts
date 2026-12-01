@@ -23,6 +23,13 @@ import {
   conditionTypeInfo,
   type BehaviorRefs,
 } from '../../core/schema/catalog/behaviorRules.ts'
+import type { JudgmentCatalog } from '../../core/schema/types.ts'
+import {
+  JUDGMENT_TYPE,
+  describeJudgmentData,
+  judgmentDataOf,
+  validateJudgmentData,
+} from './judgment.ts'
 
 // ── 上下文 ──────────────────────────────────────────────────────────────────
 
@@ -34,6 +41,11 @@ export interface ConditionContext {
   /** 当前绑定宿主片段 id（clip_fact 可达性判定用）；规则定义独立校验时缺省。 */
   clipId?: string
   basePath?: string
+  /**
+   * 判定定义（`CatalogIndex.judgments()`）。缺省 = 不判未知判定 id；
+   * 判定节点的结构 / 参数类型仍照常校验。
+   */
+  judgments?: readonly JudgmentCatalog[]
 }
 
 function problem(
@@ -69,6 +81,22 @@ function validateNode(
   const type = node.type
   if (typeof type !== 'string' || type.length === 0) {
     issues.push(problem('RULE_CONDITION_TYPE_MISSING', 'block', '条件类型缺失（必填 type）', `${path}.type`))
+    return issues
+  }
+
+  // 判定节点：`{ type:'judgment', conditions:{ id, args? } }`；顶层与任意组合器层共用。
+  // 平铺旧形态用 judgmentDataOf 读出并诊断，但写回侧仍产出 conditions 包装。
+  if (type === JUDGMENT_TYPE) {
+    const shaped = judgmentDataOf(node)
+    if (!shaped.wrapped) {
+      issues.push(problem('RULE_CONDITION_JUDGMENT_SHAPE', 'block',
+        '判定节点需要 conditions 包装：{ type: "judgment", conditions: { id, args? } }', path))
+    }
+    issues.push(...validateJudgmentData(
+      shaped.data,
+      shaped.wrapped ? `${path}.conditions` : path,
+      ctx.judgments,
+    ))
     return issues
   }
 
@@ -127,6 +155,11 @@ function validateCombination(
     const childPath = `${path}.list[${index}]`
     if (!isJsonObject(child)) {
       issues.push(problem('RULE_CONDITION_CHILD_TYPE', 'block', '子条件需要对象', childPath))
+      return
+    }
+    if (child.type === JUDGMENT_TYPE) {
+      // 判定子项保持 `{ type, conditions }` 原文；不套用叶子平铺兼容（会掩盖缺失包装）。
+      issues.push(...validateNode(child, childPath, depth + 1, ctx))
       return
     }
     if (!Object.prototype.hasOwnProperty.call(child, 'conditions')) {
@@ -419,6 +452,8 @@ function validateFactName(
 export function legacyConditionKeys(node: JsonValue): string[] {
   if (!isJsonObject(node)) return []
   const type = typeof node.type === 'string' ? node.type : undefined
+  // 判定节点的 data 在 conditions 内（平铺旧形态的键由判定参数编辑器整块保留）。
+  if (type === JUDGMENT_TYPE) return []
   const info = type ? conditionTypeInfo(type) : undefined
   const known = new Set(['type', ...(info ? info.fields.map((field) => field.key) : [])])
   return Object.keys(node).filter((key) => !known.has(key))
@@ -486,6 +521,10 @@ function describeNode(node: JsonValue, depth: number, ctx: ConditionContext): st
   if (!isJsonObject(node)) return ['条件不是对象']
   const type = typeof node.type === 'string' ? node.type : undefined
   if (!type) return ['条件类型缺失']
+  if (type === JUDGMENT_TYPE) {
+    const shaped = judgmentDataOf(node)
+    return [describeJudgmentData(shaped.data, ctx.judgments)]
+  }
   const info = conditionTypeInfo(type)
   if (!info) return [`未知条件类型 ${type}`]
 
@@ -495,6 +534,10 @@ function describeNode(node: JsonValue, depth: number, ctx: ConditionContext): st
     const list = node.list
     if (isJsonArray(list)) {
       list.forEach((child) => {
+        if (isJsonObject(child) && child.type === JUDGMENT_TYPE) {
+          describeNode(child, depth + 1, ctx).forEach((line) => lines.push(`  ${line}`))
+          return
+        }
         const data = isJsonObject(child) && isJsonObject(child.conditions) ? child.conditions : child
         describeNode(data, depth + 1, ctx).forEach((line) => lines.push(`  ${line}`))
       })
@@ -533,6 +576,8 @@ function describeLeaf(type: string, node: JsonObject): string {
         ? `绑定 ${binding} 动作批次已提交`
         : `绑定 ${binding} 条件成立`
     }
+    case JUDGMENT_TYPE:
+      return describeJudgmentData(node)
     default:
       return `未知条件类型 ${type}`
   }

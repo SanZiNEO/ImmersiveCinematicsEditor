@@ -15,6 +15,8 @@ import type {
   GraphServicePort,
   ScriptSource,
 } from '../api/graph.ts'
+import type { DiagnosticSink } from '../api/diagnostics.ts'
+import type { CatalogPreparation } from '../api/schemaSession.ts'
 
 /** 扫描并发度：文件 I/O 为主，16 路足够且不会让事件循环长时间饥饿。 */
 const SCAN_CONCURRENCY = 16
@@ -51,13 +53,18 @@ export interface ScriptGraphServiceOptions {
   source: ScriptSource
   catalog: CatalogIndex
   now?: () => number
+  /** 订阅通知异常的报告出口；缺省静默隔离，后续订阅者仍会收到。 */
+  diagnostics?: DiagnosticSink
 }
 
 /** 图服务实现。 */
 export class ScriptGraphService implements GraphServicePort {
   private source: ScriptSource
-  private readonly keys: readonly string[]
+  private keys: readonly string[]
   private readonly clock: () => number
+  private readonly diagnostics: DiagnosticSink | undefined
+  /** 目录发布期间暂存失效事件：等 facade current 更新后再通知。 */
+  private pendingInvalidation: GraphInvalidation | null = null
 
   private data: GraphData | null = null
   private versionNumber = 0
@@ -71,6 +78,7 @@ export class ScriptGraphService implements GraphServicePort {
     this.source = options.source
     this.keys = metaKeys(options.catalog)
     this.clock = options.now ?? (() => Date.now())
+    this.diagnostics = options.diagnostics
   }
 
   connected(): boolean {
@@ -172,16 +180,71 @@ export class ScriptGraphService implements GraphServicePort {
     }
   }
 
+  /**
+   * 切换活动目录（Issue #4）：只更新 meta 键并失效已有图快照。
+   * 不主动重扫；下一次 `snapshot` / `refresh` 用新键重建（目录派生视图失效而非重开）。
+   *
+   * 失效（版本 + stale）在提交阶段完成，通知留到 facade current 更新后的
+   * `publishCatalog`，订阅者不会读到旧目录 facade + 新 meta 键的混合状态。
+   */
+  prepareCatalog(_catalog: CatalogIndex, metaKeys: readonly string[]): CatalogPreparation {
+    return {
+      commit: () => {
+        this.keys = metaKeys
+        this.pendingInvalidation = this.bumpInvalidation('manual')
+      },
+    }
+  }
+
+  /** 提交入口：有预备结果时只执行它；直接调用（无预备）时立即失效并通知。 */
+  applyCatalog(
+    _catalog: CatalogIndex,
+    metaKeys: readonly string[],
+    preparation?: CatalogPreparation,
+  ): void {
+    if (preparation !== undefined) {
+      preparation.commit()
+      return
+    }
+    this.keys = metaKeys
+    this.invalidate('manual')
+  }
+
+  /** facade 发布后发送暂存的失效事件（订阅者异常逐个隔离）。 */
+  publishCatalog(): void {
+    const event = this.pendingInvalidation
+    this.pendingInvalidation = null
+    if (event !== null) {
+      this.notify(event)
+    }
+  }
+
   invalidate(kind: GraphInvalidationKind, paths?: readonly string[]): void {
+    this.notify(this.bumpInvalidation(kind, paths))
+  }
+
+  private bumpInvalidation(kind: GraphInvalidationKind, paths?: readonly string[]): GraphInvalidation {
     this.versionNumber += 1
     this.staleFlag = true
-    const event: GraphInvalidation = {
+    return {
       version: this.versionNumber,
       kind,
       ...(paths === undefined ? {} : { paths: [...paths] }),
     }
+  }
+
+  private notify(event: GraphInvalidation): void {
     for (const listener of [...this.listeners]) {
-      listener(event)
+      try {
+        listener(event)
+      } catch (error) {
+        this.diagnostics?.report({
+          severity: 'warning',
+          source: 'panel',
+          message: '图订阅刷新失败',
+          detail: error instanceof Error ? error.message : String(error),
+        })
+      }
     }
   }
 

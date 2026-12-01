@@ -10,16 +10,23 @@ import {
   CONDITION_DEPTH_MAX,
   conditionRole,
 } from '../../../features/behavior/triggerConditions.ts'
-import { triggerTypeInfo } from '../../../core/schema/catalog/behaviorTriggers.ts'
+import {
+  JUDGMENT_TYPE,
+  replaceJsonObject,
+  triggerTypeInfoWithJudgment,
+} from '../../../features/behavior/judgment.ts'
+import type { JudgmentCatalog } from '../../../core/schema/types.ts'
 import { childTypeGroups, depthAtLimit } from '../panels/triggerPanelModel.ts'
 import type { PanelScriptContext, PanelTrigger } from '../panels/triggerPanelModel.ts'
 import ConditionNodeRow from './ConditionNodeRow.vue'
 import ConditionLeafFields from './ConditionLeafFields.vue'
+import JudgmentFields from '../shared/JudgmentFields.vue'
 
 const props = defineProps<{
   draft: JsonObject
   row: PanelTrigger | null
   scriptContext: PanelScriptContext
+  judgments?: readonly JudgmentCatalog[]
 }>()
 
 const conditions = computed<JsonObject>(() => {
@@ -30,8 +37,11 @@ const conditions = computed<JsonObject>(() => {
 })
 
 const role = computed(() => conditionRole(String(props.draft.type ?? '')))
-const info = computed(() => triggerTypeInfo(String(props.draft.type ?? '')))
+const info = computed(() => triggerTypeInfoWithJudgment(String(props.draft.type ?? '')))
+const isJudgment = computed(() => String(props.draft.type ?? '') === JUDGMENT_TYPE)
+const judgments = computed<readonly JudgmentCatalog[]>(() => props.judgments ?? [])
 const hasFields = computed(() => role.value === 'combinator'
+  || role.value === 'judgment'
   || info.value == null
   || info.value.fields.length > 0
   || info.value.region !== 'none'
@@ -100,10 +110,17 @@ function addRootChild(): void {
     </template>
 
     <ConditionLeafFields
-      v-else
+      v-else-if="!isJudgment"
       :conditions="conditions"
       :type="String(draft.type ?? '')"
       :info="info ?? undefined"
+    />
+
+    <JudgmentFields
+      v-else
+      :data="conditions"
+      :judgments="judgments"
+      @update:data="(next) => replaceJsonObject(conditions, next)"
     />
   </section>
 </template>

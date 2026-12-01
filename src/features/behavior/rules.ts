@@ -23,8 +23,14 @@ import {
   POLICY_DEFAULTS,
   type BehaviorRefs,
 } from '../../core/schema/catalog/behaviorRules.ts'
+import type { JudgmentCatalog } from '../../core/schema/types.ts'
 import { validateRuleCondition } from './ruleConditions.ts'
 import { validateActions, validatePauseResumePairing } from './actions.ts'
+
+/** 规则集合 / 单条定义校验选项：判定定义来自 `CatalogIndex.judgments()`。 */
+export interface RuleValidationOptions {
+  judgments?: readonly JudgmentCatalog[]
+}
 
 // ── 问题构造 ──────────────────────────────────────────────────────────────────
 
@@ -190,6 +196,7 @@ export function validateRuleDefinition(
   rule: JsonValue,
   index: number,
   refs: BehaviorRefs,
+  options: RuleValidationOptions = {},
 ): BehaviorProblem[] {
   const issues: BehaviorProblem[] = []
   const base = `rules[${index}]`
@@ -216,7 +223,11 @@ export function validateRuleDefinition(
     issues.push(problem('RULE_CONDITION_EMPTY', 'block',
       'condition 为空对象：按永不满足处理；请补条件类型与字段', `${base}.condition`))
   } else {
-    issues.push(...validateRuleCondition(condition, { refs, basePath: `${base}.condition` }))
+    issues.push(...validateRuleCondition(condition, {
+      refs,
+      basePath: `${base}.condition`,
+      ...(options.judgments === undefined ? {} : { judgments: options.judgments }),
+    }))
   }
 
   const actions = rule.actions
@@ -267,7 +278,11 @@ export function rulesOfRoot(root: JsonObject): JsonObject[] {
 }
 
 /** 集合级校验：规则表形态 + id 查重 + 逐条 {@link validateRuleDefinition}。 */
-export function validateRules(root: JsonObject, refs: BehaviorRefs): BehaviorProblem[] {
+export function validateRules(
+  root: JsonObject,
+  refs: BehaviorRefs,
+  options: RuleValidationOptions = {},
+): BehaviorProblem[] {
   const issues: BehaviorProblem[] = []
   const rules = root.rules
 
@@ -292,7 +307,7 @@ export function validateRules(root: JsonObject, refs: BehaviorRefs): BehaviorPro
         seenIds.add(id)
       }
     }
-    issues.push(...validateRuleDefinition(entry, index, refs))
+    issues.push(...validateRuleDefinition(entry, index, refs, options))
   })
 
   // 全脚本 pause / resume 配对诊断（动作域，规则集合级入口顺带汇总）。

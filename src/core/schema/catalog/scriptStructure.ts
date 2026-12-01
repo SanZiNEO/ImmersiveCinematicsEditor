@@ -1,6 +1,8 @@
 /**
  * 脚本级结构字段：`SchemaExporter.scriptStructure()` 的 clips / rules / rule_bindings / paths，
- * 以及 `action_types` / `exit_kinds` / `schedule_kinds` / `condition_fact_types` 四组枚举。
+ * 以及 additive 的 `clip_extensions`（内联片段与独立片段共用扩展语法）与 `judgment`
+ * （判定叶子：触发器条件 / 规则条件树共用）；枚举为 `action_types` / `exit_kinds` /
+ * `schedule_kinds` / `condition_fact_types`。
  */
 import type { FieldEntry } from '../types.ts'
 import { CURVE_TYPES } from './curveTypes.ts'
@@ -64,11 +66,19 @@ export const SCRIPT_SECTIONS: Record<string, FieldEntry[]> = {
     scriptField('clips', 'track', 'string', true, null,
       '轨道类型（独立片段必填，决定 objects schema）',
       'SchemaExporter#scriptStructure:158', [...TRACK_ORDER]),
+    scriptField('clips', 'clip_type', 'string', false, null,
+      '已注册片段类型 id（可选；选择后 extensions 里同名键是该类型自己的对象载荷）',
+      'SchemaExporter#scriptStructure:175'),
     scriptField('clips', 'duration', 'number', true, null,
       '片段时长（秒；正数=有限，负数=无限单次）',
       'SchemaExporter#scriptStructure:160'),
-    scriptField('clips', 'objects', 'object', true, null, '采样属性对象（新格式内容）',
-      'SchemaExporter#scriptStructure:162'),
+    scriptField('clips', 'objects', 'object', true, null,
+      '采样属性对象（新格式内容；选择 clip_type 或给出非空 extensions 时允许 {} = 不追加宿主对象；'
+        + '独立片段两者皆无时必须非空）',
+      'SchemaExporter#scriptStructure:179'),
+    scriptField('clips', 'extensions', 'object', false, null,
+      '扩展载荷（键 = 已注册片段类型 / 对象扩展 id，值 = 对象表：路径 → {value? / keyframes?}）',
+      'SchemaExporter#scriptStructure:182'),
     scriptField('clips', 'exit', 'object', false, null, '出口策略（片段默认 / 绑定入口覆盖）',
       'SchemaExporter#scriptStructure:163'),
   ],
@@ -76,14 +86,24 @@ export const SCRIPT_SECTIONS: Record<string, FieldEntry[]> = {
   // ===== clips.exit：片段默认出口（`exitField(false)`）=====
   'clips.exit': exitFields('clips.exit', 'SchemaExporter#scriptStructure:251'),
 
+  // ===== clip_extensions：内联片段与独立片段共用的扩展语法（additive）=====
+  clip_extensions: [
+    scriptField('clip_extensions', 'clip_type', 'string', false, null,
+      '已注册片段类型 id（可选；选择后 extensions 里同名键是该类型自己的对象载荷）',
+      'SchemaExporter#scriptStructure:189'),
+    scriptField('clip_extensions', 'extensions', 'object', false, null,
+      '扩展载荷（键 = 已注册片段类型 / 对象扩展 id，值 = 对象表：路径 → {value? / keyframes?}）',
+      'SchemaExporter#scriptStructure:191'),
+  ],
+
   // ===== rules[]：规则定义 =====
   rules: [
     scriptField('rules', 'id', 'string', true, null,
       '规则 id（^[A-Za-z0-9_]{1,64}$；脚本内唯一）',
       'SchemaExporter#scriptStructure:168'),
     scriptField('rules', 'condition', 'object', true, null,
-      '条件树（v1 状态谓词 + all_of/any + clip_fact/rule_fact，见 condition_fact_types）',
-      'SchemaExporter#scriptStructure:170'),
+      '条件树（v1 状态谓词 + all_of/any + judgment + clip_fact/rule_fact，见 condition_fact_types）',
+      'SchemaExporter#scriptStructure:200'),
     scriptField('rules', 'actions', 'array', true, null, '动作数组（至少一个；类型见 action_types）',
       'SchemaExporter#scriptStructure:172'),
     scriptField('rules', 'policy', 'object', false, null, '触发策略（缺省值见内层字段）',
@@ -192,6 +212,26 @@ export const SCRIPT_SECTIONS: Record<string, FieldEntry[]> = {
     scriptField('paths.timing', 'points', 'array', false, null,
       '关键帧点 [{t,s}]（keyframes：两端 0/1、单调不减、至少 2 点）',
       'SchemaExporter#scriptStructure:222'),
+  ],
+
+  // ===== judgment：判定节点（触发器条件 / 规则条件树共用，additive）=====
+  judgment: [
+    scriptField('judgment', 'type', 'string', true, null,
+      '判定叶子节点类型；可位于触发器条件顶层 / all_of / any 子项，或规则条件树任意组合器层',
+      'SchemaExporter#scriptStructure:276', ['judgment']),
+    scriptField('judgment', 'conditions', 'object', true, null,
+      '判定引用与参数（内层 id + args，见 judgment.conditions）',
+      'SchemaExporter#scriptStructure:284'),
+  ],
+
+  // ===== judgment.conditions：判定引用与参数 =====
+  'judgment.conditions': [
+    scriptField('judgment.conditions', 'id', 'string', true, null,
+      '已注册判定 id（modid:name；参数声明见 triggers.judgments）',
+      'SchemaExporter#scriptStructure:280'),
+    scriptField('judgment.conditions', 'args', 'object', false, null,
+      '静态参数（键 = 注册参数路径；缺省取声明默认值 / 省略非必填参数；不接受关键帧）',
+      'SchemaExporter#scriptStructure:282'),
   ],
 
   // ===== condition_fact_types.clip_fact：片段事实条件 =====

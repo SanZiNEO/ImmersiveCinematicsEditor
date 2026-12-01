@@ -26,6 +26,11 @@ import {
 } from '../../../core/schema/catalog/behaviorTriggers.ts'
 import type { BehaviorProblem } from '../../../features/behavior/shared.ts'
 import { highestSeverity } from '../../../features/behavior/shared.ts'
+import type { JudgmentCatalog } from '../../../core/schema/types.ts'
+import {
+  triggerTypeEntries,
+  triggerTypeInfoWithJudgment,
+} from '../../../features/behavior/judgment.ts'
 import {
   findDuplicateIds,
   parseTriggerNode,
@@ -60,6 +65,8 @@ export interface PanelScriptContext {
   knownScriptIds: readonly string[]
   /** 项目图中 id 重复、无法唯一定位的脚本 id。 */
   ambiguousScriptIds: readonly string[]
+  /** 判定定义（`CatalogIndex.judgments()`）；缺省 = 不判未知判定 id。 */
+  judgments?: readonly JudgmentCatalog[]
 }
 
 /** 列表一行 / 详情一份共用的触发器视图。 */
@@ -89,6 +96,7 @@ function conditionValidationContext(ctx: PanelScriptContext): ConditionValidatio
   return {
     knownScriptIds: [...ctx.knownScriptIds],
     selfScriptId: ctx.selfScriptId,
+    ...(ctx.judgments === undefined ? {} : { judgments: ctx.judgments }),
   }
 }
 
@@ -337,7 +345,7 @@ export function resolvePollInterval(
   node: TriggerNode,
   scriptDefault: unknown,
 ): PollResolution {
-  const info: TriggerTypeInfo | undefined = triggerTypeInfo(node.type)
+  const info: TriggerTypeInfo | undefined = triggerTypeInfoWithJudgment(node.type)
   if (info === undefined || !info.timing.pollInterval) {
     return { value: null, source: 'none', label: '事件驱动，不轮询' }
   }
@@ -359,7 +367,7 @@ export interface ChildTypeGroup {
 
 /** 子项选择器分组；事件类子项在 window=0 时由面板禁用并提示。 */
 export function childTypeGroups(): ChildTypeGroup[] {
-  const conditions: ChildTypeGroup['types'] = TRIGGER_TYPES.map((entry) => ({
+  const conditions: ChildTypeGroup['types'] = triggerTypeEntries().map((entry) => ({
     type: entry.type,
     label: entry.label,
     role: conditionRole(entry.type),

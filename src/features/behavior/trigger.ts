@@ -20,6 +20,7 @@ import {
   TRIGGER_POLL_INTERVAL_MIN,
   TRIGGER_POLL_INTERVAL_MAX,
 } from '../../core/schema/catalog/behaviorTriggers.ts'
+import { JUDGMENT_NODE_KEYS, JUDGMENT_TYPE, triggerTypeInfoWithJudgment } from './judgment.ts'
 import type {
   ContinuityView,
   RequirementEntry,
@@ -125,7 +126,7 @@ export function parseTriggerNode(raw: JsonObject, index: number): TriggerNode {
     conditions,
     timing: parseTiming(raw),
     requires: requirementEntries(raw),
-    info: triggerTypeInfo(type),
+    info: triggerTypeInfoWithJudgment(type),
   }
 }
 
@@ -159,6 +160,9 @@ export function isContinuityOmittable(continuity: ContinuityView): boolean {
  * 未知类型（`info` 缺失）下全部条件键都视为未登记，原文只读。
  */
 export function legacyConditionKeys(node: TriggerNode): string[] {
+  if (node.type === JUDGMENT_TYPE) {
+    return Object.keys(node.conditions).filter((key) => !JUDGMENT_NODE_KEYS.includes(key))
+  }
   const registered = new Set((node.info?.fields ?? []).map((field) => field.key))
   return Object.keys(node.conditions).filter((key) => !registered.has(key))
 }

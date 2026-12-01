@@ -28,6 +28,7 @@ import type { GraphLayoutServicePort, GraphServicePort, ScriptMutationServicePor
 import type { ShellActionsPort } from './actions.ts'
 import type { CatalogIndex } from '../../core/schema/index.ts'
 import type { FieldCatalog } from '../../core/schema/types.ts'
+import type { CatalogSessionPort, SchemaSessionPort } from './schemaSession.ts'
 
 /** 布局服务。 */
 export const LAYOUT_SERVICE: ServiceToken<WorkspaceLayoutService> = createServiceToken('工作区布局服务')
@@ -121,6 +122,12 @@ export const CATALOG_SERVICE: ServiceToken<CatalogIndex> = createServiceToken('�
 
 /** 02 原始字段目录（Schema 对账的只读基准；不复制字段表）。 */
 export const FIELD_CATALOG: ServiceToken<FieldCatalog> = createServiceToken('原始字段目录')
+
+/** 活动字段目录会话（稳定的 index + 发布后订阅；面板刷新用）。 */
+export const CATALOG_SESSION_SERVICE: ServiceToken<CatalogSessionPort> = createServiceToken('活动字段目录会话')
+
+/** Schema 导入 / 发布会话（Schema 页的唯一导入入口）。 */
+export const SCHEMA_SESSION_SERVICE: ServiceToken<SchemaSessionPort> = createServiceToken('Schema 导入会话')
 
 /** 资源列举（09：resource.list 的既有消息）。 */
 export const RESOURCE_SERVICE: ServiceToken<ResourceServicePort> = createServiceToken('资源列举')

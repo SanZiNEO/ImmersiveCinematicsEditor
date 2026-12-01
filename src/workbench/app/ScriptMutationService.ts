@@ -36,6 +36,7 @@ import type {
   ScriptSource,
   GraphServicePort,
 } from '../api/graph.ts'
+import type { CatalogPreparation } from '../api/schemaSession.ts'
 import type { DocumentServiceImpl } from './DocumentServiceImpl.ts'
 
 export interface ScriptMutationServiceOptions {
@@ -56,8 +57,8 @@ export class ScriptMutationService implements ScriptMutationServicePort {
   private readonly source: ScriptSource
   private readonly graph: GraphServicePort
   private readonly documents: DocumentServiceImpl
-  private readonly catalog: CatalogIndex
-  private readonly keys: readonly string[]
+  private catalog: CatalogIndex
+  private keys: readonly string[]
   private readonly sessions = new Map<string, DocStore>()
   private locked = false
 
@@ -67,6 +68,39 @@ export class ScriptMutationService implements ScriptMutationServicePort {
     this.documents = options.documents
     this.catalog = options.catalog
     this.keys = metaKeys(options.catalog)
+  }
+
+  /**
+   * 切换活动目录（Issue #4）：更新后续后台会话的字段事实与 meta 键；
+   * 已缓存的后台 `DocStore` 同步换目录并重算本地问题，不重载未保存文档。
+   *
+   * 所有会话的派生计算先在此完成；任一失败则服务与全部会话都保持原状。
+   */
+  prepareCatalog(catalog: CatalogIndex, metaKeys: readonly string[]): CatalogPreparation {
+    const commits = [...this.sessions.values()]
+      .map((session) => session.prepareCatalog(catalog, metaKeys))
+    return {
+      commit: () => {
+        for (const commit of commits) {
+          commit()
+        }
+        this.catalog = catalog
+        this.keys = metaKeys
+      },
+    }
+  }
+
+  /** 提交入口：有预备结果时只执行它；直接调用（无预备）时先算后换。 */
+  applyCatalog(
+    catalog: CatalogIndex,
+    metaKeys: readonly string[],
+    preparation?: CatalogPreparation,
+  ): void {
+    if (preparation !== undefined) {
+      preparation.commit()
+      return
+    }
+    this.prepareCatalog(catalog, metaKeys).commit()
   }
 
   async mutateRequires(request: RequiresMutationRequest): Promise<RequiresMutationResult> {

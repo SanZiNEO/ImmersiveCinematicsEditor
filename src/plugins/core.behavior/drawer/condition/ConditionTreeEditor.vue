@@ -6,6 +6,7 @@
 import { computed } from 'vue'
 import type { JsonObject } from '../../../../core/doc/types.ts'
 import type { BehaviorRefs } from '../../../../core/schema/catalog/behaviorRules.ts'
+import type { JudgmentCatalog } from '../../../../core/schema/types.ts'
 import ConditionNodeEditor from './ConditionNodeEditor.vue'
 
 const props = defineProps<{
@@ -13,6 +14,7 @@ const props = defineProps<{
   refs: BehaviorRefs
   bindingId?: string
   clipId?: string
+  judgments?: readonly JudgmentCatalog[]
   disabled?: boolean
 }>()
 
@@ -40,6 +42,7 @@ function updateRoot(node: JsonObject): void {
       :refs="refs"
       :binding-id="bindingId"
       :clip-id="clipId"
+      :judgments="judgments ?? []"
       :disabled="disabled"
       @update:node="updateRoot"
     />

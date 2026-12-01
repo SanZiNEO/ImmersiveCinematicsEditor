@@ -4,7 +4,15 @@
  *
  * `validateCatalog` 汇总全目录 issue；`validateEntry` 只跑单条可判定的规则。
  */
-import type { CurveParamEntry, FieldCatalog, FieldEntry, FieldInterp, ModelCatalog } from './types.ts'
+import type {
+  ClipRegistrationCatalog,
+  CurveParamEntry,
+  FieldCatalog,
+  FieldEntry,
+  FieldInterp,
+  JudgmentCatalog,
+  ModelCatalog,
+} from './types.ts'
 import { TRACK_ORDER } from './catalog/tracks.ts'
 
 /** `PropertyPath` 段规则：`.` 分隔，每段首字符 a-z，其余 a-z0-9_。 */
@@ -15,6 +23,8 @@ const SUBTYPE_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/
 const MOD_ID_PATTERN = /^[a-z][a-z0-9_]*:[a-z0-9_./-]+$/
 const INT32_MIN = -2147483648
 const INT32_MAX = 2147483647
+/** 注册 id（`TrackRegistry.EXTENSION_ID` / `JudgmentRegistry.ID_PATTERN`）：`modid:name`。 */
+const REGISTRATION_ID_PATTERN = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/
 
 /** 目录允许的单位：只收录源码登记过的单位（`ObjectDef.unit`），不自造。 */
 const ALLOWED_UNITS: readonly string[] = ['degree']
@@ -422,16 +432,21 @@ function checkModels(models: Record<string, ModelCatalog>, issues: string[]): vo
         issues.push(`${entry.id}: 非法模型参数 type=${entry.type}`)
       }
     }
-    if (model.domains.length === 0) {
-      issues.push(`${where}: domains 不能为空`)
-    }
-    for (const domain of model.domains) {
-      if (!ALLOWED_MODEL_DOMAINS.includes(domain)) {
-        issues.push(`${where}: domains 含非法值 ${domain}（允许 ${ALLOWED_MODEL_DOMAINS.join('/')}）`)
+    // `catalogFromSchemaGet` 的远端目录不携带 domains / fallback（wire 没有这两项），
+    // 空表 + 空 fallback 是「未导出」而不是非法声明；本地目录恒有非空 domains。
+    const remotePlaceholder = model.domains.length === 0 && model.fallback === ''
+    if (!remotePlaceholder) {
+      if (model.domains.length === 0) {
+        issues.push(`${where}: domains 不能为空`)
       }
-    }
-    if (!registered.has(model.fallback)) {
-      issues.push(`${where}: fallback 未注册的模型类型 ${model.fallback}`)
+      for (const domain of model.domains) {
+        if (!ALLOWED_MODEL_DOMAINS.includes(domain)) {
+          issues.push(`${where}: domains 含非法值 ${domain}（允许 ${ALLOWED_MODEL_DOMAINS.join('/')}）`)
+        }
+      }
+      if (!registered.has(model.fallback)) {
+        issues.push(`${where}: fallback 未注册的模型类型 ${model.fallback}`)
+      }
     }
   }
 }
@@ -441,8 +456,13 @@ function checkModels(models: Record<string, ModelCatalog>, issues: string[]): vo
  * 单条自检：V1、V3、V4、V5、V6、V7、V8、V10、V11。
  *
  * `knownPaths` 给出时（轨道对象传本轨全部 key），V8 会检查引用路径是否存在。
+ * `requireSourceRef=false` 供 `schema.get` 远端目录使用（远端没有源码锚点）。
  */
-export function validateEntry(entry: FieldEntry, knownPaths?: readonly string[]): string[] {
+export function validateEntry(
+  entry: FieldEntry,
+  knownPaths?: readonly string[],
+  requireSourceRef = true,
+): string[] {
   const issues: string[] = []
   const where = entry.id
 
@@ -478,7 +498,7 @@ export function validateEntry(entry: FieldEntry, knownPaths?: readonly string[])
   checkRange(entry, issues)
   checkRequires(entry, knownPaths, issues)
 
-  if (!isNonEmptyString(entry.sourceRef)) {
+  if (requireSourceRef && !isNonEmptyString(entry.sourceRef)) {
     issues.push(`${where}: 缺少 sourceRef`)
   }
   if (entry.section !== undefined && !isNonEmptyString(entry.section)) {
@@ -492,13 +512,13 @@ export function validateEntry(entry: FieldEntry, knownPaths?: readonly string[])
 }
 
 /** `CurveParamEntry` 自检：路径语法、sourceRef、枚举与 doc。 */
-function validateCurveParam(type: string, param: CurveParamEntry): string[] {
+function validateCurveParam(type: string, param: CurveParamEntry, requireSourceRef: boolean): string[] {
   const issues: string[] = []
   const where = `curve.${type}.params.${param.key}`
   if (!PATH_PATTERN.test(param.key)) {
     issues.push(`${where}: 非法对象路径`)
   }
-  if (!isNonEmptyString(param.sourceRef)) {
+  if (requireSourceRef && !isNonEmptyString(param.sourceRef)) {
     issues.push(`${where}: 缺少 sourceRef`)
   }
   if (param.kind === 'ENUM') {
@@ -518,11 +538,88 @@ function validateCurveParam(type: string, param: CurveParamEntry): string[] {
   return issues
 }
 
-/** 全目录自检：V1–V12，返回全部 issue；空数组即通过。 */
-export function validateCatalog(catalog: FieldCatalog): string[] {
+/**
+ * V13：片段注册的 id / kind / scope / clipType 一致性。
+ *
+ * `clipTypes` 只收 `clip_type`（`clipType` 恒等于自身 id）；`extensions` 只收 `extension`，
+ * `ordinary_clip` 的 `clipType` 必须为 `null`，`clip_type` 必须引用本轨已声明的片段类型。
+ * 未知引用只报 issue，不删除注册数据。
+ */
+function checkClipRegistrationMeta(
+  trackType: string,
+  container: 'clipTypes' | 'extensions',
+  id: string,
+  registration: ClipRegistrationCatalog,
+  declaredClipTypes: Readonly<Record<string, ClipRegistrationCatalog>>,
+  issues: string[],
+): void {
+  const where = `track.${trackType}.${container}.${id}`
+  if (!REGISTRATION_ID_PATTERN.test(id)) {
+    issues.push(`${where}: 注册 id 不是 modid:name`)
+  }
+  if (registration.id !== id) {
+    issues.push(`${where}: 注册 id 与键不一致（${registration.id}）`)
+  }
+  if (registration.kind !== 'clip_type' && registration.kind !== 'extension') {
+    issues.push(`${where}: 非法 kind ${String(registration.kind)}`)
+  }
+  if (container === 'clipTypes' && registration.kind !== 'clip_type') {
+    issues.push(`${where}: clipTypes 只允许 kind=clip_type`)
+  }
+  if (container === 'extensions' && registration.kind !== 'extension') {
+    issues.push(`${where}: extensions 只允许 kind=extension`)
+  }
+  if (registration.kind === 'clip_type') {
+    if (registration.scope !== 'clip_type') {
+      issues.push(`${where}: kind=clip_type 的 scope 必须是 clip_type`)
+    }
+    if (registration.clipType !== registration.id) {
+      issues.push(`${where}: kind=clip_type 的 clipType 必须是自身 id`)
+    }
+    return
+  }
+  if (registration.scope === 'ordinary_clip') {
+    if (registration.clipType !== null) {
+      issues.push(`${where}: scope=ordinary_clip 的 clipType 必须为 null`)
+    }
+    return
+  }
+  if (registration.scope === 'clip_type') {
+    if (registration.clipType === null || registration.clipType === '') {
+      issues.push(`${where}: scope=clip_type 需要非空 clipType`)
+      return
+    }
+    if (!Object.prototype.hasOwnProperty.call(declaredClipTypes, registration.clipType)) {
+      issues.push(`${where}: clipType 引用未知片段类型 ${registration.clipType}`)
+    }
+    return
+  }
+  issues.push(`${where}: 非法 scope ${String(registration.scope)}`)
+}
+
+/** V13b：判定注册 id 形态与 `id` 字段一致性。 */
+function checkJudgmentMeta(id: string, judgment: JudgmentCatalog, issues: string[]): void {
+  const where = `triggers.judgments.${id}`
+  if (!REGISTRATION_ID_PATTERN.test(id)) {
+    issues.push(`${where}: 判定 id 不是 modid:name`)
+  }
+  if (judgment.id !== id) {
+    issues.push(`${where}: 判定 id 与键不一致（${judgment.id}）`)
+  }
+}
+
+/** `schema.get` 远端目录没有源码锚点；本地目录构建必须显式要求 sourceRef。 */
+export interface ValidateCatalogOptions {
+  /** 缺省 `false`：远端目录的 `sourceRef` 为空字符串是合法事实。 */
+  requireSourceRef?: boolean
+}
+
+/** 全目录自检：V1–V13，返回全部 issue；空数组即通过。 */
+export function validateCatalog(catalog: FieldCatalog, options: ValidateCatalogOptions = {}): string[] {
   const issues: string[] = []
   const idCounts = new Map<string, number>()
   const visited = new Set<FieldEntry>()
+  const requireSourceRef = options.requireSourceRef === true
 
   const checkField = (entry: FieldEntry, knownPaths?: readonly string[]): void => {
     if (visited.has(entry)) {
@@ -530,15 +627,38 @@ export function validateCatalog(catalog: FieldCatalog): string[] {
     }
     visited.add(entry)
     idCounts.set(entry.id, (idCounts.get(entry.id) ?? 0) + 1)
-    issues.push(...validateEntry(entry, knownPaths))
+    issues.push(...validateEntry(entry, knownPaths, requireSourceRef))
     checkUnit(entry, issues)
+  }
+
+  /** 片段注册 / 判定参数表的对象自检：路径唯一、requires 环与字面量、单条规则。 */
+  const checkRegistryObjects = (where: string, objects: readonly FieldEntry[]): void => {
+    const knownPaths = objects.map((entry) => entry.key)
+    const seen = new Set<string>()
+    for (const entry of objects) {
+      if (seen.has(entry.key)) {
+        issues.push(`${where}: 重复对象路径 ${entry.key}`)
+      }
+      seen.add(entry.key)
+    }
+    checkRequiresCycles(objects, issues)
+    const byPath = new Map<string, FieldEntry>()
+    for (const entry of objects) {
+      byPath.set(entry.key, entry)
+    }
+    checkRequiresLiterals(byPath, objects, issues)
+    for (const entry of objects) {
+      checkIntermediatePath(entry, objects, issues)
+      checkField(entry, knownPaths)
+      checkAppliesTo(entry, issues)
+    }
   }
 
   for (const entry of catalog.meta) {
     checkField(entry)
   }
 
-  for (const track of Object.values(catalog.tracks)) {
+  for (const [type, track] of Object.entries(catalog.tracks)) {
     const knownPaths = [...track.playControl, ...track.objects].map((entry) => entry.key)
     const seen = new Set<string>()
     for (const entry of track.objects) {
@@ -564,6 +684,21 @@ export function validateCatalog(catalog: FieldCatalog): string[] {
       checkField(entry, knownPaths)
       checkAppliesTo(entry, issues)
     }
+    const clipTypes = track.clipTypes ?? {}
+    const extensions = track.extensions ?? {}
+    for (const id of Object.keys(clipTypes)) {
+      if (Object.prototype.hasOwnProperty.call(extensions, id)) {
+        issues.push(`track.${type}: 片段注册 id 同时出现在 clipTypes 与 extensions：${id}`)
+      }
+    }
+    for (const [id, registration] of Object.entries(clipTypes)) {
+      checkClipRegistrationMeta(type, 'clipTypes', id, registration, clipTypes, issues)
+      checkRegistryObjects(`track.${type}.clipTypes.${id}`, registration.objects)
+    }
+    for (const [id, registration] of Object.entries(extensions)) {
+      checkClipRegistrationMeta(type, 'extensions', id, registration, clipTypes, issues)
+      checkRegistryObjects(`track.${type}.extensions.${id}`, registration.objects)
+    }
   }
 
   for (const group of Object.values(catalog.triggers.conditions)) {
@@ -573,6 +708,10 @@ export function validateCatalog(catalog: FieldCatalog): string[] {
   }
   for (const entry of catalog.triggers.triggerFields) {
     checkField(entry)
+  }
+  for (const [id, judgment] of Object.entries(catalog.triggers.judgments ?? {})) {
+    checkJudgmentMeta(id, judgment, issues)
+    checkRegistryObjects(`triggers.judgments.${id}`, judgment.args)
   }
 
   for (const model of Object.values(catalog.models)) {
@@ -592,7 +731,7 @@ export function validateCatalog(catalog: FieldCatalog): string[] {
       if (param.key === 'type') {
         issues.push(`curve.${type}.params.${param.key}: 参数名与保留键 type 冲突`)
       }
-      issues.push(...validateCurveParam(type, param))
+      issues.push(...validateCurveParam(type, param, requireSourceRef))
     }
   }
 

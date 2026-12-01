@@ -144,8 +144,8 @@ async function fingerprintOf(
 /** 文档 IO 流水线。 */
 export class DocIo {
   private readonly transport: DocTransport
-  private readonly catalog: CatalogIndex
-  private readonly metaKeys: readonly string[]
+  private catalog: CatalogIndex
+  private metaKeys: readonly string[]
   private readonly store: DocStore
   private readonly debounceMs: number
   private readonly hash: (text: string) => Promise<string>
@@ -169,6 +169,15 @@ export class DocIo {
         this.schedulePush()
       }
     })
+  }
+
+  /**
+   * 切换活动目录（会话内导入发布）：只改后续打开 / 新建使用的字段事实，
+   * 不重载当前文档、不重建绑定、不改指纹与脏标记。
+   */
+  setCatalog(catalog: CatalogIndex, metaKeys: readonly string[]): void {
+    this.catalog = catalog
+    this.metaKeys = metaKeys
   }
 
   /** 当前目录绑定（打开 / 重绑后非空）。 */

@@ -10,6 +10,7 @@
 import type { JsonObject, JsonValue } from '../../core/doc/types.ts'
 import type { BehaviorProblem } from './shared.ts'
 import type { TriggerTypeInfo } from '../../core/schema/catalog/behaviorTriggers.ts'
+import type { JudgmentCatalog } from '../../core/schema/types.ts'
 
 // ── 时序视图 ────────────────────────────────────────────────────────────────
 
@@ -111,6 +112,11 @@ export interface ConditionValidationContext {
   selfScriptId: string | undefined
   /** 文档内全部脚本 id（跨脚本存在性判定用）。 */
   knownScriptIds: readonly string[]
+  /**
+   * 判定定义（`CatalogIndex.judgments()`）。缺省 = 当前会话没有 schema 目录，
+   * 只校验节点结构 / 参数类型，不判未知 id。
+   */
+  judgments?: readonly JudgmentCatalog[]
 }
 
 /** 供面板复用的 JSON 值类型（避免各处重复引入 doc/types）。 */

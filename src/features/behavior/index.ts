@@ -9,6 +9,7 @@ export * from './shared.ts'
 
 export * as trigger from './trigger.ts'
 export * as triggerConditions from './triggerConditions.ts'
+export * as judgment from './judgment.ts'
 export * as requirements from './requirements.ts'
 export * as rules from './rules.ts'
 export * as ruleConditions from './ruleConditions.ts'
@@ -24,6 +25,7 @@ export const BEHAVIOR_MODULES = [
   'shared.ts',
   'trigger.ts',
   'triggerConditions.ts',
+  'judgment.ts',
   'requirements.ts',
   'rules.ts',
   'ruleConditions.ts',

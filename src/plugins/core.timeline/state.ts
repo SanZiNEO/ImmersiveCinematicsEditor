@@ -48,6 +48,7 @@ import type { SelectionServicePort } from '../../workbench/api/selection.ts'
 import type { ServiceRegistry } from '../../workbench/api/services.ts'
 import {
   CATALOG_SERVICE,
+  CATALOG_SESSION_SERVICE,
   DOCUMENT_COMMANDS,
   DOCUMENT_SERVICE,
   PREVIEW_SERVICE,
@@ -195,6 +196,8 @@ export class TimelineController {
   private readonly unsubscribers: Array<() => void> = []
   private disposed = false
   private lastRevision = Number.NaN
+  /** 活动目录发布信号：让 `addTrackOptions` 这类目录派生 computed 重新求值。 */
+  private readonly catalogRevision = ref(0)
 
   /** 当前文档只读视图（revision 变化才重取）。 */
   readonly view: ShallowRef<ScriptView | null>
@@ -273,6 +276,12 @@ export class TimelineController {
     this.panelHeight = this.viewState.panelHeight
 
     this.unsubscribers.push(documents.subscribe((summary) => this.applySummary(summary)))
+    const catalogSession = services.get(CATALOG_SESSION_SERVICE)
+    if (catalogSession !== undefined) {
+      this.unsubscribers.push(catalogSession.subscribe(() => {
+        this.catalogRevision.value += 1
+      }))
+    }
     if (this.selectionService !== undefined) {
       this.unsubscribers.push(
         this.selectionService.subscribe((snapshot) => {
@@ -387,6 +396,7 @@ export class TimelineController {
   })
 
   readonly addTrackOptions: ComputedRef<readonly TrackTypeOption[]> = computed(() => {
+    void this.catalogRevision.value
     const options: TrackTypeOption[] = []
     const letterboxExists = this.tracks.value.some((track) => track.type === 'LETTERBOX')
     for (const type of BUILTIN_TRACK_TYPES) {
