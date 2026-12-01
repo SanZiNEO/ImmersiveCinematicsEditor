@@ -1,5 +1,5 @@
 /**
- * 元数据字段：`MetaSchemas.all()` 的 21 条声明加上 `ScriptParser.META_KEYS` 的 2 条解析期键。
+ * 元数据字段：`MetaSchemas.all()` 的 22 条声明加上 `ScriptParser.META_KEYS` 的 2 条解析期键。
  *
  * 顺序 = `MetaSchemas.all()` 的 `map.put` 顺序（编辑器 Script Properties 面板渲染顺序），
  * 两条仅解析期的键排在末尾。`FieldDef(type, default, required, enumValues, section)` 的五个声明项
@@ -198,6 +198,19 @@ export const META_FIELDS: FieldEntry[] = [
     sourceRef: 'MetaSchemas#all:37',
   },
   {
+    id: 'meta.camera_handoff',
+    segment: 'meta',
+    scope: [],
+    key: 'camera_handoff',
+    type: 'object',
+    default: null,
+    hasDefault: false,
+    required: false,
+    section: 'runtime',
+    doc: '相机交接 {track?, enter?, exit?}；整个对象省略 = 从未启用（不写默认），显式 null = 关闭 / 不交接；track 缺省时只允许唯一一条 CAMERA 轨，否则必须显式引用原始 track.id（不是编辑器内部 type#index）；enter/exit 的 enabled 缺省 true、duration 缺省 5 秒（0 = 关闭）',
+    sourceRef: 'MetaSchemas#all:38',
+  },
+  {
     id: 'meta.macro_loop',
     segment: 'meta',
     scope: [],
@@ -207,7 +220,7 @@ export const META_FIELDS: FieldEntry[] = [
     hasDefault: true,
     required: false,
     section: 'runtime',
-    sourceRef: 'MetaSchemas#all:38',
+    sourceRef: 'MetaSchemas#all:39',
   },
   {
     id: 'meta.macro_loop_count',
@@ -219,7 +232,7 @@ export const META_FIELDS: FieldEntry[] = [
     hasDefault: true,
     required: false,
     section: 'runtime',
-    sourceRef: 'MetaSchemas#all:39',
+    sourceRef: 'MetaSchemas#all:40',
   },
   {
     id: 'meta.macro_loop_mode',
@@ -232,7 +245,7 @@ export const META_FIELDS: FieldEntry[] = [
     required: false,
     enumValues: ['repeat', 'pingpong'],
     section: 'runtime',
-    sourceRef: 'MetaSchemas#all:40',
+    sourceRef: 'MetaSchemas#all:41',
   },
   {
     id: 'meta.screen_layers',
@@ -245,7 +258,7 @@ export const META_FIELDS: FieldEntry[] = [
     required: false,
     section: 'runtime',
     doc: '画面层唯一入口：15 个规范层名 + 动态层名；值 = 显示（true 显示 / false 隐藏）',
-    sourceRef: 'MetaSchemas#all:42',
+    sourceRef: 'MetaSchemas#all:43',
   },
   {
     id: 'meta.priority',
@@ -257,7 +270,7 @@ export const META_FIELDS: FieldEntry[] = [
     hasDefault: true,
     required: false,
     section: 'runtime',
-    sourceRef: 'MetaSchemas#all:43',
+    sourceRef: 'MetaSchemas#all:44',
   },
   {
     id: 'meta.skip_vote_ratio',
@@ -272,7 +285,7 @@ export const META_FIELDS: FieldEntry[] = [
     max: 100,
     section: 'runtime',
     doc: '整数百分比 10~100；不允许 0；非法值解析期报错',
-    sourceRef: 'MetaSchemas#all:45',
+    sourceRef: 'MetaSchemas#all:46',
   },
   {
     id: 'meta.triggers',

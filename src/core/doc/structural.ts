@@ -105,6 +105,11 @@ const BASE_SWITCH_FIELDS: readonly string[] = [
  */
 const PINGPONG_REJECT_TRACKS: ReadonlySet<string> = new Set(['AUDIO', 'EVENT', 'MOD_EVENT'])
 
+/** `meta.camera_handoff` 的结构契约（`ScriptParser.parseCameraHandoff` / `parseHandoffDirection`）。 */
+const CAMERA_HANDOFF_PATH = 'meta.camera_handoff'
+const CAMERA_HANDOFF_KEYS: readonly string[] = ['track', 'enter', 'exit']
+const CAMERA_HANDOFF_DIRECTION_KEYS: readonly string[] = ['enabled', 'duration']
+
 /** 读片段原始 `loop_mode`；非对象 / 非字符串返回 `undefined`。 */
 function readLoopMode(raw: JsonValue): string | undefined {
   if (isJsonObject(raw) && typeof raw.loop_mode === 'string') return raw.loop_mode
@@ -552,6 +557,9 @@ export function validateStructure(doc: ScriptDoc, ctx: StructuralContext): DocIs
     }
     checkSubtitleOverlap(trackContexts, add)
   }
+
+  // ── L04：meta.camera_handoff（parser 直接拒绝；轨道解析口径见 ScriptParser） ──
+  checkCameraHandoff(meta, tracks, add)
 
   // ── L09 / L18：独立片段 ──────────────────────────────────────────────────
   const standalone = doc.root.clips
@@ -1652,6 +1660,119 @@ function checkMetaExtras(
           add('error', 'L04', `screen_layers['${key}'] 需要布尔值（true = 显示，false = 隐藏）`, `meta.screen_layers.${key}`)
         }
       }
+    }
+  }
+}
+
+/**
+ * `meta.camera_handoff`：对象省略 = 从未启用；显式 null 与 Java `parseCameraHandoff` 同口径接受为关闭 / 不交接。
+ *
+ * 形状逐项对齐 `ScriptParser.parseCameraHandoff` / `parseHandoffDirection`；轨道引用对齐
+ * `ScriptMeta.CameraHandoff.matchesTrack` + `resolveTrack`：只看 CAMERA 轨的显式 id 是否精确相等，
+ * 省略 track 时 CAMERA 轨必须恰有一条，显式 track 时匹配数必须恰为 1。
+ */
+function checkCameraHandoff(
+  meta: JsonObject,
+  tracks: readonly JsonValue[],
+  add: (severity: Severity, code: string, message: string, jsonPath: string) => void,
+): void {
+  if (!Object.prototype.hasOwnProperty.call(meta, 'camera_handoff')) {
+    return
+  }
+  const raw = meta.camera_handoff
+  if (raw === null) {
+    return
+  }
+  if (!isJsonObject(raw)) {
+    add('block', 'L04', 'camera_handoff 需要对象 {track?, enter?, exit?}', CAMERA_HANDOFF_PATH)
+    return
+  }
+  const unknown = firstUnknownKey(raw, CAMERA_HANDOFF_KEYS)
+  if (unknown !== undefined) {
+    add(
+      'block',
+      'L04',
+      `camera_handoff 未知字段: ${unknown}（可用: ${CAMERA_HANDOFF_KEYS.join(' / ')}）`,
+      memberPath(CAMERA_HANDOFF_PATH, unknown),
+    )
+  }
+
+  let track: string | undefined
+  let trackValid = true
+  if (Object.prototype.hasOwnProperty.call(raw, 'track')) {
+    if (typeof raw.track !== 'string') {
+      trackValid = false
+      add('block', 'L04', 'camera_handoff.track 需要字符串（CAMERA 轨道 id）', memberPath(CAMERA_HANDOFF_PATH, 'track'))
+    } else {
+      track = raw.track
+    }
+  }
+
+  for (const direction of ['enter', 'exit'] as const) {
+    if (Object.prototype.hasOwnProperty.call(raw, direction)) {
+      checkHandoffDirection(direction, raw[direction], add)
+    }
+  }
+
+  if (!trackValid) {
+    return
+  }
+  let matches = 0
+  for (const candidate of tracks) {
+    if (!isJsonObject(candidate) || candidate.type !== 'CAMERA') {
+      continue
+    }
+    if (track === undefined || candidate.id === track) {
+      matches += 1
+    }
+  }
+  if (matches === 1) {
+    return
+  }
+  if (track === undefined) {
+    add('block', 'L04', '仅有一条 CAMERA 轨道时可省略 camera_handoff.track', CAMERA_HANDOFF_PATH)
+  } else {
+    add(
+      'block',
+      'L04',
+      `camera_handoff.track 必须匹配唯一的 CAMERA 轨道 id，实际: ${track}`,
+      memberPath(CAMERA_HANDOFF_PATH, 'track'),
+    )
+  }
+}
+
+/** 交接方向 `{enabled?, duration?}`：显式值逐字保留，缺省由运行时解析。 */
+function checkHandoffDirection(
+  name: 'enter' | 'exit',
+  raw: JsonValue,
+  add: (severity: Severity, code: string, message: string, jsonPath: string) => void,
+): void {
+  const path = memberPath(CAMERA_HANDOFF_PATH, name)
+  if (!isJsonObject(raw)) {
+    add('block', 'L04', `camera_handoff.${name} 需要对象 {enabled?, duration?}`, path)
+    return
+  }
+  const unknown = firstUnknownKey(raw, CAMERA_HANDOFF_DIRECTION_KEYS)
+  if (unknown !== undefined) {
+    add(
+      'block',
+      'L04',
+      `camera_handoff.${name} 未知字段: ${unknown}（可用: ${CAMERA_HANDOFF_DIRECTION_KEYS.join(' / ')}）`,
+      memberPath(path, unknown),
+    )
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, 'enabled') && typeof raw.enabled !== 'boolean') {
+    add('block', 'L04', `camera_handoff.${name}.enabled 需要布尔值`, memberPath(path, 'enabled'))
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, 'duration')) {
+    const duration = raw.duration
+    if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0) {
+      add(
+        'block',
+        'L04',
+        `camera_handoff.${name}.duration 需要非负有限秒数（0 = 关闭）`,
+        memberPath(path, 'duration'),
+      )
     }
   }
 }

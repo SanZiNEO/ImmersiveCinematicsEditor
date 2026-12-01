@@ -214,7 +214,17 @@ async function main(): Promise<void> {
   }
   const index = indexCatalog(catalog)
   const keys = metaKeys(index)
-  check('metaKeys 来自 02 目录（23 条）', keys.length === 23, keys.length)
+  const catalogMetaKeys = catalog.meta.map((entry) => entry.key)
+  check(
+    'metaKeys 覆盖 02 目录全部 meta 键',
+    sameJson([...keys].sort(), [...catalogMetaKeys].sort()),
+    { keys, catalog: catalogMetaKeys },
+  )
+  check(
+    'metaKeys 含 triggers / trigger_poll_interval 两个扩展键',
+    keys.includes('triggers') && keys.includes('trigger_poll_interval'),
+    keys,
+  )
 
   const objectsDemoRaw = await readJson('valid/objects-demo.json')
   const stepRaw = await readJson('valid/step.json')
