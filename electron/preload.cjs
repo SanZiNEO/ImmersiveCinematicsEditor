@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
-// 只暴露 typed `window.workbench`（形状来自 src/workbench/api/host.ts 的 WorkbenchBridge）。
+// 只暴露 typed `window.workbench`（形状来自 src/workbench/api/host.ts 的 WorkbenchBridge）
+// 和 `window.editorFiles`（形状来自 src/env.d.ts）。
 // 不暴露 ipcRenderer / require / process / fs / path；所有能力都是薄 IPC 封装。
 
 const PLATFORM = ['win32', 'darwin', 'linux'].includes(process.platform) ? process.platform : 'linux'
@@ -111,4 +112,11 @@ const workbench = {
   webuiToken: () => ipcRenderer.invoke('webui:token'),
 }
 
+// 目录 Schema 文件（Issue #1）：独立端口，形状见 src/env.d.ts。
+// 无参弹原生对话框；'refresh' 只重读主进程记住的文件；不接受路径参数。
+const editorFiles = {
+  importSchema: (mode) => ipcRenderer.invoke('schema:import-file', mode),
+}
+
 contextBridge.exposeInMainWorld('workbench', workbench)
+contextBridge.exposeInMainWorld('editorFiles', editorFiles)

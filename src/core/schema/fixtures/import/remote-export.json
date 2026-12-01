@@ -1,0 +1,564 @@
+{
+  "meta": {
+    "id": {
+      "type": "string",
+      "default": "untitled",
+      "required": true,
+      "section": "info"
+    },
+    "name": {
+      "type": "string",
+      "default": "Renamed",
+      "required": true,
+      "section": "info"
+    },
+    "author": {
+      "type": "string",
+      "default": "",
+      "required": false,
+      "section": "info"
+    },
+    "description": {
+      "type": "string",
+      "default": "",
+      "required": false,
+      "section": "info"
+    },
+    "priority": {
+      "type": "float",
+      "default": 999,
+      "required": false,
+      "section": "runtime"
+    },
+    "play_mode": {
+      "type": "enum",
+      "default": "parallel",
+      "required": false,
+      "enumValues": ["parallel", "exclusive"],
+      "section": "runtime"
+    },
+    "not_a_real_field": {
+      "type": "string",
+      "default": "",
+      "required": false,
+      "section": "runtime"
+    }
+  },
+  "tracks": {
+    "CAMERA": {
+      "playControl": {
+        "start_time": {
+          "type": "float",
+          "default": null,
+          "required": true,
+          "section": "playback"
+        },
+        "duration": {
+          "type": "float",
+          "default": null,
+          "required": true,
+          "section": "playback"
+        },
+        "loop": {
+          "type": "bool",
+          "default": false,
+          "required": false,
+          "section": "playback"
+        },
+        "loop_count": {
+          "type": "int",
+          "default": -1,
+          "required": false,
+          "section": "playback"
+        },
+        "loop_mode": {
+          "type": "enum",
+          "default": "repeat",
+          "required": false,
+          "enumValues": ["repeat", "pingpong"],
+          "section": "playback"
+        }
+      },
+      "objects": {
+        "position.x": {
+          "path": "position.x",
+          "type": "float",
+          "default": 0,
+          "required": false,
+          "mode": "animated",
+          "interp": "linear",
+          "section": "position"
+        },
+        "mask_width": {
+          "path": "mask_width",
+          "type": "float",
+          "default": 1,
+          "required": false,
+          "min": 0.5,
+          "mode": "animated",
+          "interp": "linear",
+          "section": "composite"
+        },
+        "yaw_offset": {
+          "path": "yaw_offset",
+          "type": "float",
+          "default": 0,
+          "required": false,
+          "requires": "orient=manual",
+          "mode": "animated",
+          "interp": "angle",
+          "section": "orientation"
+        }
+      }
+    }
+  },
+  "triggers": {
+    "types": ["login", "location"],
+    "conditions": {
+      "login": {},
+      "location": {
+        "dimension": {
+          "type": "string",
+          "default": "",
+          "required": false,
+          "section": "info"
+        },
+        "position": {
+          "type": "map",
+          "default": null,
+          "required": false,
+          "section": "info"
+        },
+        "radius": {
+          "type": "float",
+          "default": 0,
+          "required": false,
+          "section": "info"
+        }
+      }
+    },
+    "triggerFields": {
+      "id": {
+        "type": "string",
+        "default": null,
+        "required": false
+      },
+      "continuity": {
+        "type": "object",
+        "default": null,
+        "required": false
+      }
+    }
+  },
+  "models": {
+    "linear": {},
+    "spring": {
+      "stiffness": {
+        "type": "float",
+        "default": 8,
+        "required": false
+      },
+      "damping": {
+        "type": "float",
+        "default": 0.75,
+        "required": false
+      },
+      "initial_velocity": {
+        "type": "float",
+        "default": 0,
+        "required": false
+      }
+    }
+  },
+  "curveTypes": {
+    "linear": {
+      "capabilities": [],
+      "params": {}
+    },
+    "nurbs": {
+      "capabilities": [
+        "ANALYTIC_SECOND_DERIVATIVE",
+        "RATIONAL_WEIGHTS",
+        "KNOT_VECTOR"
+      ],
+      "params": {
+        "control_points": {
+          "kind": "POINT_LIST",
+          "default": null,
+          "required": true
+        },
+        "weights": {
+          "kind": "NUMBER_LIST",
+          "default": null,
+          "required": true
+        },
+        "degree": {
+          "kind": "INTEGER",
+          "default": 3,
+          "required": false
+        },
+        "knots": {
+          "kind": "NUMBER_LIST",
+          "default": null,
+          "required": false
+        }
+      }
+    }
+  },
+  "script_structure": {
+    "clips": {
+      "id": {
+        "type": "string",
+        "default": null,
+        "required": false
+      },
+      "track": {
+        "type": "string",
+        "default": null,
+        "required": true,
+        "enumValues": [
+          "CAMERA",
+          "LETTERBOX",
+          "AUDIO",
+          "EVENT",
+          "MOD_EVENT",
+          "OVERLAY",
+          "ADJUST"
+        ]
+      },
+      "duration": {
+        "type": "number",
+        "default": null,
+        "required": true
+      },
+      "objects": {
+        "type": "object",
+        "default": null,
+        "required": true
+      },
+      "exit": {
+        "type": "object",
+        "default": null,
+        "required": false,
+        "fields": {
+          "on_complete": {
+            "type": "string",
+            "default": null,
+            "required": true,
+            "enumValues": [
+              "continue",
+              "goto",
+              "return",
+              "end_execution",
+              "end_script"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "default": null,
+            "required": false
+          },
+          "entry_time": {
+            "type": "number",
+            "default": 0,
+            "required": false
+          }
+        }
+      }
+    },
+    "rules": {
+      "id": {
+        "type": "string",
+        "default": null,
+        "required": true
+      },
+      "condition": {
+        "type": "object",
+        "default": null,
+        "required": true
+      },
+      "actions": {
+        "type": "array",
+        "default": null,
+        "required": true
+      },
+      "policy": {
+        "type": "object",
+        "default": null,
+        "required": false,
+        "fields": {
+          "once": {
+            "type": "boolean",
+            "default": true,
+            "required": false
+          },
+          "cooldown": {
+            "type": "number",
+            "default": 0,
+            "required": false
+          },
+          "mode": {
+            "type": "string",
+            "default": "enter",
+            "required": false,
+            "enumValues": ["enter", "dwell"]
+          },
+          "dwell": {
+            "type": "number",
+            "default": 0,
+            "required": false
+          },
+          "timeout": {
+            "type": "number",
+            "default": -1,
+            "required": false
+          },
+          "on_timeout": {
+            "type": "array",
+            "default": null,
+            "required": false
+          }
+        }
+      }
+    },
+    "rule_bindings": {
+      "id": {
+        "type": "string",
+        "default": null,
+        "required": true
+      },
+      "rule": {
+        "type": "string",
+        "default": null,
+        "required": true
+      },
+      "clip": {
+        "type": "string",
+        "default": null,
+        "required": true
+      },
+      "gate": {
+        "type": "object",
+        "default": null,
+        "required": true,
+        "fields": {
+          "at": {
+            "type": "number",
+            "default": null,
+            "required": true
+          }
+        }
+      },
+      "control": {
+        "type": "string",
+        "default": "observe",
+        "required": false,
+        "enumValues": ["observe", "hold"]
+      },
+      "schedule": {
+        "type": "object",
+        "default": null,
+        "required": false,
+        "fields": {
+          "on": {
+            "type": "string",
+            "default": null,
+            "required": true,
+            "enumValues": [
+              "clip_start",
+              "clip_complete",
+              "local_time",
+              "delay",
+              "fact"
+            ]
+          },
+          "clip": {
+            "type": "string",
+            "default": null,
+            "required": false
+          },
+          "at": {
+            "type": "number",
+            "default": null,
+            "required": false
+          },
+          "seconds": {
+            "type": "number",
+            "default": null,
+            "required": false
+          },
+          "binding": {
+            "type": "string",
+            "default": null,
+            "required": false
+          },
+          "fact": {
+            "type": "string",
+            "default": null,
+            "required": false,
+            "enumValues": ["succeeded", "action_completed"]
+          }
+        }
+      },
+      "exit": {
+        "type": "object",
+        "default": null,
+        "required": false,
+        "fields": {
+          "on_complete": {
+            "type": "string",
+            "default": null,
+            "required": true,
+            "enumValues": [
+              "continue",
+              "goto",
+              "return",
+              "end_execution",
+              "end_script"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "default": null,
+            "required": false
+          },
+          "entry_time": {
+            "type": "number",
+            "default": 0,
+            "required": false
+          }
+        }
+      }
+    },
+    "paths": {
+      "id": {
+        "type": "string",
+        "default": null,
+        "required": true
+      },
+      "clip": {
+        "type": "string",
+        "default": null,
+        "required": true
+      },
+      "from": {
+        "type": "number",
+        "default": null,
+        "required": true
+      },
+      "to": {
+        "type": "number",
+        "default": null,
+        "required": true
+      },
+      "axes": {
+        "type": "array",
+        "default": null,
+        "required": false,
+        "enumValues": ["x", "y", "z"]
+      },
+      "geometry": {
+        "type": "object",
+        "default": null,
+        "required": true,
+        "fields": {
+          "type": {
+            "type": "string",
+            "default": null,
+            "required": true,
+            "enumValues": [
+              "line",
+              "linear",
+              "bezier",
+              "rational_bezier",
+              "arc",
+              "ellipse",
+              "bspline",
+              "nurbs",
+              "catmull_rom",
+              "hermite",
+              "clothoid",
+              "fourier"
+            ]
+          },
+          "control_points": {
+            "type": "array",
+            "default": null,
+            "required": false
+          }
+        }
+      },
+      "timing": {
+        "type": "object",
+        "default": null,
+        "required": false,
+        "fields": {
+          "type": {
+            "type": "string",
+            "default": "linear",
+            "required": false,
+            "enumValues": ["linear", "keyframes"]
+          },
+          "points": {
+            "type": "array",
+            "default": null,
+            "required": false
+          }
+        }
+      }
+    },
+    "condition_fact_types": {
+      "clip_fact": {
+        "clip": {
+          "type": "string",
+          "default": null,
+          "required": true
+        },
+        "fact": {
+          "type": "string",
+          "default": null,
+          "required": true,
+          "enumValues": ["started", "completed"]
+        }
+      },
+      "rule_fact": {
+        "binding": {
+          "type": "string",
+          "default": null,
+          "required": true
+        },
+        "fact": {
+          "type": "string",
+          "default": null,
+          "required": true,
+          "enumValues": ["succeeded", "action_completed"]
+        }
+      }
+    },
+    "action_types": [
+      "camera_set",
+      "overlay_set",
+      "adjust_set",
+      "goto_clip",
+      "pause",
+      "resume",
+      "exit",
+      "play_sound",
+      "emit_command"
+    ],
+    "exit_kinds": [
+      "continue",
+      "goto",
+      "return",
+      "end_execution",
+      "end_script"
+    ],
+    "schedule_kinds": [
+      "clip_start",
+      "clip_complete",
+      "local_time",
+      "delay",
+      "fact"
+    ]
+  }
+}

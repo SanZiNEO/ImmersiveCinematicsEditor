@@ -27,6 +27,7 @@ import type { ThemeApi, ThemeControllerPort, ThemeRegistryPort } from './theme.t
 import type { GraphLayoutServicePort, GraphServicePort, ScriptMutationServicePort } from './graph.ts'
 import type { ShellActionsPort } from './actions.ts'
 import type { CatalogIndex } from '../../core/schema/index.ts'
+import type { FieldCatalog } from '../../core/schema/types.ts'
 
 /** 布局服务。 */
 export const LAYOUT_SERVICE: ServiceToken<WorkspaceLayoutService> = createServiceToken('工作区布局服务')
@@ -117,6 +118,9 @@ export const SHELL_ACTIONS_SERVICE: ServiceToken<ShellActionsPort> = createServi
 
 /** 02 字段目录（面板只读查询；不复制字段表）。 */
 export const CATALOG_SERVICE: ServiceToken<CatalogIndex> = createServiceToken('字段目录')
+
+/** 02 原始字段目录（Schema 对账的只读基准；不复制字段表）。 */
+export const FIELD_CATALOG: ServiceToken<FieldCatalog> = createServiceToken('原始字段目录')
 
 /** 资源列举（09：resource.list 的既有消息）。 */
 export const RESOURCE_SERVICE: ServiceToken<ResourceServicePort> = createServiceToken('资源列举')

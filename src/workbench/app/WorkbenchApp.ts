@@ -12,6 +12,7 @@
  */
 import type { CatalogIndex } from '../../core/schema/index.ts'
 import { buildCatalog, indexCatalog } from '../../core/schema/index.ts'
+import type { FieldCatalog } from '../../core/schema/types.ts'
 import type { DocTransport } from '../../core/doc/io.ts'
 import type { JsonValue } from '../../core/doc/types.ts'
 import type { ResourceExists } from '../../core/doc/resources.ts'
@@ -30,6 +31,7 @@ import {
   DOCUMENT_COMMANDS,
   DOCUMENT_SERVICE,
   DRAWER_TAB_REGISTRY,
+  FIELD_CATALOG,
   FILE_DIALOG_PORT,
   FOCUS_SERVICE,
   GRAPH_LAYOUT_SERVICE,
@@ -136,6 +138,8 @@ export class WorkbenchApp {
   readonly services: ServiceRegistry
   readonly host: HostPort
   readonly catalog: CatalogIndex
+  /** 原始字段目录：Schema 对账的只读基准，与 `catalog` 同源。 */
+  readonly fieldCatalog: FieldCatalog
   readonly preferences: PreferencesStore
   readonly themes: ThemeRegistry
   readonly themeService: ThemeService
@@ -179,7 +183,8 @@ export class WorkbenchApp {
     this.services = this.serviceRegistry
     this.diagnostics = new DiagnosticsStore()
     this.host = options.host ?? createHost()
-    this.catalog = indexCatalog(buildCatalog('editor-04'))
+    this.fieldCatalog = buildCatalog('editor-04')
+    this.catalog = indexCatalog(this.fieldCatalog)
 
     this.preferences = new PreferencesStore({
       storage: this.host.storage,
@@ -443,6 +448,7 @@ export class WorkbenchApp {
     this.serviceRegistry.provide(DOCUMENT_COMMANDS, this.documents)
     this.serviceRegistry.provide(SELECTION_SERVICE, this.selection)
     this.serviceRegistry.provide(CATALOG_SERVICE, this.catalog)
+    this.serviceRegistry.provide(FIELD_CATALOG, this.fieldCatalog)
     this.serviceRegistry.provide(RESOURCE_SERVICE, this.resources)
     this.serviceRegistry.provide(GRAPH_SERVICE, this.graph)
     this.serviceRegistry.provide(GRAPH_LAYOUT_SERVICE, this.graphLayout)

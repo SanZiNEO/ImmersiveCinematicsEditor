@@ -14,6 +14,7 @@ import { ZH as GEOMETRY_ZH, EN as GEOMETRY_EN } from '../../plugins/core.geometr
 import { ZH as SUBTITLE_ZH, EN as SUBTITLE_EN } from '../../plugins/core.subtitles/i18n.ts'
 import { ZH as TEMPLATES_ZH, EN as TEMPLATES_EN } from '../../plugins/core.templates/i18n.ts'
 import { ZH as TEMPLATE_INFO_ZH, EN as TEMPLATE_INFO_EN } from '../../features/templates/i18n.ts'
+import { ZH as SCHEMA_ZH, EN as SCHEMA_EN } from '../shell/schemaI18n.ts'
 
 /** 04 外壳、设置页、抽屉与主题选择器需要的最小文案表。 */
 export const MESSAGES: Record<Locale, Record<string, string>> = {
@@ -670,6 +671,7 @@ Object.assign(
   GEOMETRY_ZH,
   SUBTITLE_ZH,
   TEMPLATES_ZH,
+  SCHEMA_ZH,
   FLIGHT_MESSAGES.zh_cn,
 )
 Object.assign(
@@ -678,6 +680,7 @@ Object.assign(
   GEOMETRY_EN,
   SUBTITLE_EN,
   TEMPLATES_EN,
+  SCHEMA_EN,
   FLIGHT_MESSAGES.en_us,
 )
 

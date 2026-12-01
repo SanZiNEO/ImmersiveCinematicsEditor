@@ -26,6 +26,24 @@ const DRAFT_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/
 const SUBTITLE_MAX_BYTES = 2 * 1024 * 1024
 const SUBTITLE_EXTENSIONS = new Set(['.srt', '.vtt'])
 
+// 目录 Schema 导入（Issue #1）：只读、只接受 .json；路径只能来自原生对话框。
+const SCHEMA_IMPORT_MAX_BYTES = 32 * 1024 * 1024
+const SCHEMA_IMPORT_EXPORTS_DIR = 'exports'
+const SCHEMA_IMPORT_FILE_NAME = 'schema.json'
+
+/** 目录 Schema 导入的集中错误代码：UI 只对接这些稳定字符串，不解析消息文本。 */
+const SCHEMA_IMPORT_ERRORS = Object.freeze({
+  cancelled: 'cancelled',
+  invalidRequest: 'invalid-request',
+  noAuthorizedFile: 'no-authorized-file',
+  invalidExtension: 'invalid-extension',
+  notFound: 'not-found',
+  notAFile: 'not-a-file',
+  tooLarge: 'too-large',
+  readFailed: 'read-failed',
+  unavailable: 'unavailable',
+})
+
 // 启动底色兜底（preferences.json 没有 themeCache 时）。
 const DEFAULT_BACKGROUND = '#151519'
 const DEFAULT_SYMBOL_COLOR = '#e6e6e6'
@@ -67,6 +85,12 @@ let pendingInstall = null
 
 /** 经 file 对话框 / 最近项目批准过的路径（shell 端口白名单）。 */
 const approvedShellPaths = new Set()
+
+/**
+ * 目录 Schema 导入：主进程记住的上一次成功读取的文件。
+ * 只由无参导入（原生对话框）更新；`refresh` 只能重读它，渲染层不提供路径。
+ */
+let authorizedSchemaFile = null
 
 // ── 基础工具 ────────────────────────────────────────────────
 
@@ -351,6 +375,109 @@ async function requireWorkspaceRoot() {
   const root = await readWorkspaceRoot()
   if (root === null) throw new Error('工作区未设置：请先选择游戏目录')
   return root
+}
+
+// ── 目录 Schema 导入（Issue #1）──────────────────────────────
+//
+// 渲染层永远不提供待读路径：无参导入走原生对话框；`refresh` 只重读主进程
+// 记住的上一次成功选择。六段内容 / 版本的语义校验留给核心 importSchemaText，
+// 这里只负责文件层面的安全校验与可识别错误。
+
+/**
+ * 由工作区根推导导入对话框的初始位置：
+ * `<gameDir>/immersive_cinematics/exports/schema.json`。
+ *
+ * 工作区根本身就是 `immersive_cinematics`（`workspace.json` 的既有语义），
+ * 所以游戏目录取它的父目录；未知时返回 `undefined`，让系统选择器决定。
+ */
+function schemaImportDefaultPath(root) {
+  if (typeof root !== 'string' || root.trim() === '') return undefined
+  const resolved = path.resolve(root.trim())
+  const gameDir = path.basename(resolved).toLowerCase() === WORKSPACE_DIR_NAME
+    ? path.dirname(resolved)
+    : resolved
+  return path.join(gameDir, WORKSPACE_DIR_NAME, SCHEMA_IMPORT_EXPORTS_DIR, SCHEMA_IMPORT_FILE_NAME)
+}
+
+/** 读一个已授权的 Schema 文件；失败返回集中错误代码，不把异常抛给 IPC 层。 */
+async function readSchemaFile(file) {
+  if (typeof file !== 'string' || file.trim() === '') {
+    return { ok: false, error: SCHEMA_IMPORT_ERRORS.noAuthorizedFile }
+  }
+  const resolved = path.resolve(file)
+  if (!resolved.toLowerCase().endsWith('.json')) {
+    return { ok: false, error: SCHEMA_IMPORT_ERRORS.invalidExtension }
+  }
+  // O_NONBLOCK：POSIX 下直接打开 FIFO 会等到写端出现；对普通文件没有副作用，
+  // Windows 未定义该标志（按 0 处理），非常规文件交给句柄上的 stat 判定。
+  let handle
+  try {
+    handle = await fsp.open(resolved, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0))
+  } catch (error) {
+    return {
+      ok: false,
+      error: error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+        ? SCHEMA_IMPORT_ERRORS.notFound
+        : SCHEMA_IMPORT_ERRORS.readFailed,
+    }
+  }
+  try {
+    // 类型和长度都以实际打开的句柄为准：路径可能在检查与读取之间被替换。
+    const stat = await handle.stat()
+    if (!stat.isFile()) return { ok: false, error: SCHEMA_IMPORT_ERRORS.notAFile }
+    if (stat.size > SCHEMA_IMPORT_MAX_BYTES) return { ok: false, error: SCHEMA_IMPORT_ERRORS.tooLarge }
+    // 只申请「已知长度 + 1」字节，读到 EOF 为止；短读用循环补齐。
+    const buffer = Buffer.allocUnsafe(stat.size + 1)
+    let total = 0
+    while (total < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total)
+      if (bytesRead === 0) break
+      total += bytesRead
+    }
+    // stat 之后文件若继续增长，最多只会多读这 1 字节；越界即按超限处理。
+    if (total > SCHEMA_IMPORT_MAX_BYTES) return { ok: false, error: SCHEMA_IMPORT_ERRORS.tooLarge }
+    // 未超上限但比 stat.size 多读，说明文件在读取期间增长、当前缓冲区可能截断内容；
+    // 宁可报可重试的读取失败，也不返回不完整文本。
+    if (total > stat.size) return { ok: false, error: SCHEMA_IMPORT_ERRORS.readFailed }
+    return { ok: true, path: resolved, text: buffer.toString('utf8', 0, total) }
+  } catch {
+    return { ok: false, error: SCHEMA_IMPORT_ERRORS.readFailed }
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+/** 无参导入：原生对话框选择，成功读取后才替换记住的文件（失败不破坏旧来源）。 */
+async function pickSchemaFile() {
+  const win = mainWindow
+  if (win === null || win.isDestroyed()) {
+    return { ok: false, error: SCHEMA_IMPORT_ERRORS.unavailable }
+  }
+  const options = {
+    title: '导入模组 Schema',
+    filters: [{ name: 'Immersive Cinematics Schema', extensions: ['json'] }],
+    properties: ['openFile'],
+  }
+  const defaultPath = schemaImportDefaultPath(await readWorkspaceRoot())
+  if (defaultPath !== undefined) options.defaultPath = defaultPath
+  let result
+  try {
+    result = await dialog.showOpenDialog(win, options)
+  } catch {
+    // 窗口在对话框期间被销毁等异常：如实报不可用，不改变已记住的来源。
+    return { ok: false, error: SCHEMA_IMPORT_ERRORS.unavailable }
+  }
+  if (result.canceled || result.filePaths.length === 0) {
+    return { ok: false, error: SCHEMA_IMPORT_ERRORS.cancelled }
+  }
+  const read = await readSchemaFile(result.filePaths[0])
+  if (read.ok) authorizedSchemaFile = read.path
+  return read
+}
+
+/** `refresh`：只重读主进程记住的文件；渲染层传什么参数都不影响目标路径。 */
+function refreshSchemaFile() {
+  return readSchemaFile(authorizedSchemaFile)
 }
 
 /** 坏文件另存一份（按内容 hash 去重），原文件保留给上层决定如何回退。 */
@@ -1350,6 +1477,13 @@ function registerIpcHandlers() {
     } catch {
       return null
     }
+  })
+
+  // 目录 Schema 导入（Issue #1）：无参走原生对话框；`'refresh'` 只重读已授权文件。
+  handleMain('schema:import-file', async (mode) => {
+    if (mode === undefined || mode === null) return pickSchemaFile()
+    if (mode === 'refresh') return refreshSchemaFile()
+    return { ok: false, error: SCHEMA_IMPORT_ERRORS.invalidRequest }
   })
 
   handleMain('files:pick-subtitle', async () => {

@@ -1,0 +1,196 @@
+/**
+ * Schema 导入与对账页文案（前缀 `schema.*` / `nav.schema`）。
+ *
+ * 集成方在 `src/workbench/i18n/index.ts` 把 ZH / EN 展开进 `MESSAGES.zh_cn / en_us`；
+ * 本切片不直接改 `i18n/index.ts` 的文案主体。
+ */
+
+export const ZH: Record<string, string> = {
+  'nav.schema': 'Schema 对账',
+
+  'schema.title': '模组 Schema 导入与对账',
+  'schema.description': '显式导入模组 SchemaExporter.exportAll() 的原始六段 JSON，与本地字段目录逐段对账。导入只读，不改变本地目录或文档。',
+  'schema.actions.import': '导入 Schema 文件',
+  'schema.actions.refresh': '刷新',
+
+  'schema.state.idle': '尚未导入',
+  'schema.state.loading': '正在读取并解析…',
+  'schema.state.success': '导入成功',
+  'schema.state.failure': '导入失败',
+  'schema.state.failureRetained': '导入失败（保留上次成功结果）',
+
+  'schema.notice.cancelled': '已取消选择，保留上一次成功结果。',
+  'schema.notice.retained': '以下为上一次成功导入的结果。',
+  'schema.unknown': '未知',
+
+  'schema.bridge.unavailable': '当前为浏览器预览，无法访问本地文件。请在桌面应用（Electron）中导入 Schema。',
+  'schema.baseline.loading': '正在准备本地对账基准…',
+  'schema.baseline.missing': '本地对账基准不可用：未注入字段目录服务。',
+
+  'schema.workspace.root': '工作区：{root}',
+  'schema.workspace.hint': '文件选择器默认定位：{path}',
+  'schema.workspace.none': '尚未设置游戏工作区；导入时会打开系统文件选择器。可在引导或设置中选择游戏目录，默认建议 immersive_cinematics/exports/schema.json。',
+  'schema.import.hint': '只读取 .json（≤32 MiB）；路径只能由原生对话框选择，编辑器不接受任意路径。',
+  'schema.refresh.hint': '刷新重读主进程记住的上一次成功读取的文件；内容修复后可直接刷新。',
+  'schema.refresh.target': '刷新将重读：{path}',
+  'schema.refresh.disabled': '首次成功读取文件后才可刷新。',
+
+  'schema.source.title': '导入来源',
+  'schema.source.path': '文件',
+  'schema.source.gameVersion': '游戏版本',
+  'schema.source.modVersion': '模组版本',
+  'schema.source.capturedAt': '导入时间（capturedAt）',
+  'schema.source.commit': '源码提交',
+  'schema.source.catalogHash': '导入目录哈希',
+  'schema.source.unknownNote': '原始 exportAll() 不携带游戏版本 / 模组版本 / 源码提交；缺失时显示「未知」，不做推测。',
+
+  'schema.local.title': '本地对账基准（只读）',
+  'schema.local.commit': '本地目录标识',
+  'schema.local.hash': '本地目录哈希',
+  'schema.local.note': '本地目录不随导入改变；差异只用于查看。',
+
+  'schema.summary.title': '六段解析结果',
+  'schema.summary.note': '计数来自导入 JSON 的结构化结果，不是本地目录。',
+
+  'schema.diff.title': '对账差异',
+  'schema.diff.zero': '零差异：导入的 Schema 与本地目录一致。',
+  'schema.diff.count': '共 {count} 项差异，按段与条目列出。',
+  'schema.diff.kinds': '差异分类',
+  'schema.entry.local': '本地',
+  'schema.entry.remote': '导入',
+  'schema.entry.source': '源码锚点',
+  'schema.entry.empty': '—',
+
+  'schema.segment.meta': '元数据（meta）',
+  'schema.segment.tracks': '轨道（tracks）',
+  'schema.segment.triggers': '触发器（triggers）',
+  'schema.segment.models': '模型（models）',
+  'schema.segment.curveTypes': '曲线类型（curveTypes）',
+  'schema.segment.script_structure': '脚本结构（script_structure）',
+
+  'schema.kind.missing': '本地存在、导入缺失',
+  'schema.kind.added': '导入新增（本地无）',
+  'schema.kind.typeChanged': '类型变化',
+  'schema.kind.enumChanged': '枚举变化',
+  'schema.kind.defaultChanged': '默认值变化',
+  'schema.kind.rangeChanged': '区间变化',
+  'schema.kind.dependencyChanged': '依赖变化',
+  'schema.kind.segmentMissing': '整段缺失',
+
+  'schema.error.invalid-request': '导入请求不合法。',
+  'schema.error.no-authorized-file': '还没有可刷新的已授权文件，请先导入。',
+  'schema.error.invalid-extension': '只能导入 .json 文件。',
+  'schema.error.not-found': '文件不存在或已被移动。',
+  'schema.error.not-a-file': '所选路径不是文件。',
+  'schema.error.too-large': '文件超过 32 MiB 上限。',
+  'schema.error.read-failed': '读取文件失败。',
+  'schema.error.unavailable': '当前宿主不可用，无法打开文件选择器。',
+  'schema.error.empty-input': '文件内容为空。',
+  'schema.error.invalid-json': '不是合法的 JSON。',
+  'schema.error.invalid-root': '顶层必须是对象。',
+  'schema.error.missing-segment': '缺少六段中的必需段。',
+  'schema.error.invalid-segment': '某一段的结构不合法。',
+  'schema.error.code': '导入失败（{code}）。',
+  'schema.error.ipc': '无法完成文件读取：{message}',
+  'schema.error.core': 'Schema 内容无法解析：{message}',
+  'schema.error.coreCode': 'Schema 内容无法解析（{code}）：{message}',
+
+  'schema.notify.success': '已导入 Schema：{count} 项差异',
+  'schema.notify.zero': '已导入 Schema：零差异',
+  'schema.notify.failure': 'Schema 导入失败：{message}',
+}
+
+export const EN: Record<string, string> = {
+  'nav.schema': 'Schema Reconcile',
+
+  'schema.title': 'Mod schema import and reconcile',
+  'schema.description': 'Explicitly import the six raw JSON segments from SchemaExporter.exportAll() and reconcile them segment by segment against the local field catalog. Import is read-only; it changes neither the local catalog nor documents.',
+  'schema.actions.import': 'Import schema file',
+  'schema.actions.refresh': 'Refresh',
+
+  'schema.state.idle': 'Not imported',
+  'schema.state.loading': 'Reading and parsing…',
+  'schema.state.success': 'Imported',
+  'schema.state.failure': 'Import failed',
+  'schema.state.failureRetained': 'Import failed (last success retained)',
+
+  'schema.notice.cancelled': 'Selection cancelled; the last successful result is retained.',
+  'schema.notice.retained': 'Showing the last successful import.',
+  'schema.unknown': 'Unknown',
+
+  'schema.bridge.unavailable': 'This is the browser preview and cannot access local files. Import the schema in the desktop (Electron) app.',
+  'schema.baseline.loading': 'Preparing the local reconcile baseline…',
+  'schema.baseline.missing': 'Local reconcile baseline unavailable: the field catalog service is not injected.',
+
+  'schema.workspace.root': 'Workspace: {root}',
+  'schema.workspace.hint': 'The file picker defaults to: {path}',
+  'schema.workspace.none': 'No game workspace is set; import will open the system file picker. Choose the game directory in onboarding or settings; the suggested default is immersive_cinematics/exports/schema.json.',
+  'schema.import.hint': 'Reads .json only (≤32 MiB); the path must come from the native dialog, and the editor accepts no arbitrary path.',
+  'schema.refresh.hint': 'Refresh re-reads the last successfully read file remembered by the main process; fix the file and refresh again.',
+  'schema.refresh.target': 'Refresh will re-read: {path}',
+  'schema.refresh.disabled': 'Refresh is available after a file has been read successfully.',
+
+  'schema.source.title': 'Imported source',
+  'schema.source.path': 'File',
+  'schema.source.gameVersion': 'Game version',
+  'schema.source.modVersion': 'Mod version',
+  'schema.source.capturedAt': 'Imported at (capturedAt)',
+  'schema.source.commit': 'Source commit',
+  'schema.source.catalogHash': 'Imported catalog hash',
+  'schema.source.unknownNote': 'Raw exportAll() carries no game version, mod version, or source commit; missing values show as Unknown rather than being guessed.',
+
+  'schema.local.title': 'Local reconcile baseline (read-only)',
+  'schema.local.commit': 'Local catalog identifier',
+  'schema.local.hash': 'Local catalog hash',
+  'schema.local.note': 'The local catalog does not change on import; differences are for viewing only.',
+
+  'schema.summary.title': 'Six-segment parse result',
+  'schema.summary.note': 'Counts come from the imported JSON structure, not the local catalog.',
+
+  'schema.diff.title': 'Reconcile differences',
+  'schema.diff.zero': 'Zero differences: the imported schema matches the local catalog.',
+  'schema.diff.count': '{count} difference(s), grouped by segment and entry.',
+  'schema.diff.kinds': 'Difference kinds',
+  'schema.entry.local': 'Local',
+  'schema.entry.remote': 'Imported',
+  'schema.entry.source': 'Source anchor',
+  'schema.entry.empty': '—',
+
+  'schema.segment.meta': 'Metadata (meta)',
+  'schema.segment.tracks': 'Tracks (tracks)',
+  'schema.segment.triggers': 'Triggers (triggers)',
+  'schema.segment.models': 'Models (models)',
+  'schema.segment.curveTypes': 'Curve types (curveTypes)',
+  'schema.segment.script_structure': 'Script structure (script_structure)',
+
+  'schema.kind.missing': 'Present locally, missing from import',
+  'schema.kind.added': 'New in import (not local)',
+  'schema.kind.typeChanged': 'Type changed',
+  'schema.kind.enumChanged': 'Enum changed',
+  'schema.kind.defaultChanged': 'Default changed',
+  'schema.kind.rangeChanged': 'Range changed',
+  'schema.kind.dependencyChanged': 'Dependency changed',
+  'schema.kind.segmentMissing': 'Segment missing',
+
+  'schema.error.invalid-request': 'The import request is invalid.',
+  'schema.error.no-authorized-file': 'There is no authorized file to refresh yet; import one first.',
+  'schema.error.invalid-extension': 'Only .json files can be imported.',
+  'schema.error.not-found': 'The file does not exist or was moved.',
+  'schema.error.not-a-file': 'The selected path is not a file.',
+  'schema.error.too-large': 'The file exceeds the 32 MiB limit.',
+  'schema.error.read-failed': 'Reading the file failed.',
+  'schema.error.unavailable': 'The host is unavailable; the file picker cannot open.',
+  'schema.error.empty-input': 'The file is empty.',
+  'schema.error.invalid-json': 'The file is not valid JSON.',
+  'schema.error.invalid-root': 'The top level must be an object.',
+  'schema.error.missing-segment': 'A required segment of the six is missing.',
+  'schema.error.invalid-segment': 'A segment has an invalid structure.',
+  'schema.error.code': 'Import failed ({code}).',
+  'schema.error.ipc': 'The file read could not be completed: {message}',
+  'schema.error.core': 'The schema content could not be parsed: {message}',
+  'schema.error.coreCode': 'The schema content could not be parsed ({code}): {message}',
+
+  'schema.notify.success': 'Schema imported: {count} difference(s)',
+  'schema.notify.zero': 'Schema imported: zero differences',
+  'schema.notify.failure': 'Schema import failed: {message}',
+}
