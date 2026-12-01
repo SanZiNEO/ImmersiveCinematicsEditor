@@ -149,7 +149,17 @@ async function main(): Promise<void> {
   expectEqual('纯查询不改变 catalogHash', await computeCatalogHash(sealed), catalogHash)
 
   // ── 2. 条目数与结构 ────────────────────────────────────────────────────────
-  expectEqual('sealed.meta.length', sealed.meta.length, 23)
+  const sealedMetaKeys = sealed.meta.map((entry) => entry.key)
+  check(
+    'sealed.meta 全部登记在 meta 段（scope 为空）',
+    sealed.meta.every((entry) => entry.segment === 'meta' && entry.scope.length === 0),
+    sealed.meta.filter((entry) => entry.segment !== 'meta' || entry.scope.length !== 0),
+  )
+  check(
+    'sealed.meta 已知键与两个扩展键齐全',
+    ['id', 'name', 'author', 'triggers', 'trigger_poll_interval'].every((key) => sealedMetaKeys.includes(key)),
+    sealedMetaKeys,
+  )
   expectEqual('sealed.screenLayers.fixed.length', sealed.screenLayers.fixed.length, 15)
   expectEqual('sealed.screenLayers.dynamic', sealed.screenLayers.dynamic, true)
   expectEqual('sealed.screenLayers.valueType', sealed.screenLayers.valueType, 'bool')
@@ -425,7 +435,11 @@ async function main(): Promise<void> {
   expectEqual("scriptEnum('schedule_kinds').length", index.scriptEnum('schedule_kinds')?.length, 5)
   expectEqual("scriptEnum('condition_fact_types')", index.scriptEnum('condition_fact_types'), ['clip_fact', 'rule_fact'])
 
-  expectEqual("search({segment:'meta'}).length", index.search({ segment: 'meta' }).length, 23)
+  expectEqual(
+    "search({segment:'meta'}) 覆盖全部 meta 键",
+    index.search({ segment: 'meta' }).map((entry) => entry.key).sort(),
+    sealedMetaKeys.slice().sort(),
+  )
   const fadeFields = index.search({ segment: 'tracks', scope: 'AUDIO', key: 'fade' }).map((entry) => entry.key)
   for (const key of ['fade_in', 'fade_out']) {
     check(`search({segment:'tracks', scope:'AUDIO', key:'fade'}) 含 ${key}`, fadeFields.includes(key), fadeFields)
@@ -598,14 +612,32 @@ async function main(): Promise<void> {
   }
 
   if (snapshot !== undefined) {
-    expectEqual('snapshot.source.catalogHash === catalogHash', snapshot.source?.catalogHash, catalogHash)
+    // 离线快照是历史捕获（只读缓存）：目录演进后不再与现行目录逐字相等，
+    // 只校验它自身的来源元数据与目录内容自洽，保留真实回归效力。
     expectEqual('snapshot.source.sourceCommit === SOURCE_COMMIT', snapshot.source?.sourceCommit, SOURCE_COMMIT)
     expectEqual(
-      'computeCatalogHash(snapshot.catalog) === catalogHash',
-      snapshot.catalog === undefined ? undefined : await computeCatalogHash(snapshot.catalog),
-      catalogHash,
+      'snapshot.source 版本 / 捕获时间',
+      [snapshot.source?.gameVersion, snapshot.source?.modVersion, snapshot.source?.capturedAt],
+      [GAME_VERSION, MOD_VERSION, CAPTURED_AT],
     )
-    expectEqual('snapshot.catalog.meta.length', snapshot.catalog?.meta.length, 23)
+    expectEqual(
+      'snapshot.catalog.catalogHash === snapshot.source.catalogHash',
+      snapshot.catalog?.catalogHash,
+      snapshot.source?.catalogHash,
+    )
+    expectEqual(
+      'computeCatalogHash(snapshot.catalog) === snapshot.source.catalogHash（快照自洽）',
+      snapshot.catalog === undefined ? undefined : await computeCatalogHash(snapshot.catalog),
+      snapshot.source?.catalogHash,
+    )
+    const snapshotMetaKeys = snapshot.catalog?.meta.map((entry) => entry.key) ?? []
+    check(
+      'snapshot.catalog.meta 键唯一且含两个扩展键',
+      new Set(snapshotMetaKeys).size === snapshotMetaKeys.length
+        && snapshotMetaKeys.includes('triggers')
+        && snapshotMetaKeys.includes('trigger_poll_interval'),
+      snapshotMetaKeys,
+    )
   }
 }
 

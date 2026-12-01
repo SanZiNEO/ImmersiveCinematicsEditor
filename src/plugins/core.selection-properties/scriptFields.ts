@@ -4,6 +4,7 @@
  * 这里只放**界面组织**：字段事实（类型 / 默认值 / 枚举 / 范围）仍来自 02 目录；
  * 写入仍走 `meta.set`。分组顺序对应设计稿的「基本信息 / 播放行为 / 输入与监听 /
  * 画布与游戏界面 / 行为」；目录里新增的字段会落到「扩展字段」，不会被丢掉。
+ * `camera_handoff` 仍归「行为」组，但由 `CameraHandoffRow` 专用结构化控件渲染。
  */
 import type { FieldEntry } from '../../core/schema/types.ts'
 
@@ -46,7 +47,7 @@ export const SCRIPT_FIELD_GROUPS: readonly ScriptFieldGroup[] = [
   {
     id: 'behavior',
     label: '行为',
-    keys: ['triggers', 'trigger_poll_interval'],
+    keys: ['triggers', 'trigger_poll_interval', 'camera_handoff'],
     open: false,
   },
 ]
@@ -81,6 +82,7 @@ const SCRIPT_FIELD_LABELS: Readonly<Record<string, string>> = {
   screen_layers: '游戏界面层',
   triggers: '触发器',
   trigger_poll_interval: '脚本级轮询间隔',
+  camera_handoff: '镜头交接',
 }
 
 /** 枚举值中文显示（只影响下拉框文案，不改变写入值）。 */

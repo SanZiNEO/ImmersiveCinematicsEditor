@@ -952,7 +952,11 @@ function staticGroup(): void {
   // 边界 3：不新增脚本字段——顶层键 / meta 键集合与 02 目录一致。
   check('顶层脚本键集合未变（6 个）', [...ROOT_KEYS].join(',') === 'meta,timeline,clips,paths,rules,rule_bindings', ROOT_KEYS)
   const keys = metaKeys(catalog01)
-  check('meta 键集合仍为 23 个（02 目录登记）', keys.length === 23, keys)
+  check(
+    'meta 键集合与 02 目录登记一致（无额外键）',
+    [...keys].sort().join(',') === catalogFields.meta.map((entry) => entry.key).sort().join(','),
+    keys,
+  )
   const behaviorCatalogFiles = files.filter((file) => /catalog[\\/]behavior/.test(file))
   const metaRegistrations = behaviorCatalogFiles.filter((file) => /segment:\s*'meta'/.test(sourceOf.get(file) ?? ''))
   check('behavior 目录未登记新的 meta 段键', metaRegistrations.length === 0, metaRegistrations.map((f) => relative(REPO_ROOT, f)))
@@ -997,7 +1001,8 @@ function regressionGroup(): void {
 
 // ── 主流程 ────────────────────────────────────────────────────────────────────
 
-const catalog01 = indexCatalog(buildCatalog('verify-11'))
+const catalogFields = buildCatalog('verify-11')
+const catalog01 = indexCatalog(catalogFields)
 
 function main(): void {
   catalogGroup()

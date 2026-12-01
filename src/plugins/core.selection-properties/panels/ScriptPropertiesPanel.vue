@@ -5,17 +5,21 @@
  * 打开脚本 / 点时间轴空白时显示；字段全部来自 02 目录的 `meta` 段，写入走 `meta.set`。
  * 一页内按编辑任务分组，没有页签；基本信息默认展开，其余收起。
  * 触发器不在这里编辑：行为组只给既有行为入口，脚本级轮询间隔仍可写。
+ * 镜头交接使用专用结构化行（CameraHandoffRow），写入仍走 `meta.set`。
  */
 import { computed, ref } from 'vue'
+import { isJsonObject } from '../../../core/doc/json.ts'
 import type { JsonValue } from '../../../core/doc/types.ts'
 import type { FieldEntry } from '../../../core/schema/types.ts'
 import { CATALOG_SERVICE, DOCUMENT_SERVICE } from '../../../workbench/api/tokens.ts'
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
 import { usePanelRevision } from '../usePanelRevision.ts'
+import type { CameraHandoffTrack } from '../cameraHandoff.ts'
 import {
   SCRIPT_FIELD_GROUPS,
   SCRIPT_GROUPED_KEYS,
 } from '../scriptFields.ts'
+import CameraHandoffRow from './CameraHandoffRow.vue'
 import ScriptFieldRow from './ScriptFieldRow.vue'
 
 const ctx = usePanelContext()
@@ -58,6 +62,46 @@ const openDocument = computed(() => {
 })
 
 const hasDocument = computed(() => openDocument.value !== null)
+
+/**
+ * CAMERA 轨道对象里的原始 `id`（包括空字符串；缺失 = 不能显式引用）。
+ *
+ * 读 `root()` 而不是 `view().tracks`：交接的 track 契约按文档原始 `track.id` 精确匹配，
+ * 不是面板内部 `type#index`。轨道下标只用于列表 key / 无名轨道显示，不参与匹配。
+ */
+const cameraTracks = computed<CameraHandoffTrack[]>(() => {
+  void revision.value
+  const root = documentService?.root() ?? null
+  if (root === null) {
+    return []
+  }
+  const timeline = root.timeline
+  if (!isJsonObject(timeline)) {
+    return []
+  }
+  const tracks = timeline.tracks
+  if (!Array.isArray(tracks)) {
+    return []
+  }
+  const result: CameraHandoffTrack[] = []
+  tracks.forEach((track, trackIndex) => {
+    if (!isJsonObject(track) || track.type !== 'CAMERA') {
+      return
+    }
+    const id = typeof track.id === 'string' ? track.id : undefined
+    const label = typeof track.name === 'string' && track.name !== ''
+      ? track.name
+      : id !== undefined && id !== ''
+        ? id
+        : `CAMERA 轨道 ${trackIndex + 1}`
+    result.push({
+      key: `camera-track-${trackIndex}`,
+      ...(id === undefined ? {} : { id }),
+      label,
+    })
+  })
+  return result
+})
 
 /** 循环开启后才显示次数与方式（目录默认值也参与判断）。 */
 const macroLoop = computed(() => {
@@ -179,6 +223,14 @@ function openTriggers(): void {
                 </button>
               </div>
             </div>
+
+            <CameraHandoffRow
+              v-else-if="field.key === 'camera_handoff'"
+              :field="field"
+              :value="values[field.key]"
+              :camera-tracks="cameraTracks"
+              :commit-value="commitValue"
+            />
 
             <ScriptFieldRow
               v-else
