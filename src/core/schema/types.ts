@@ -1,7 +1,8 @@
 /**
  * 模组字段目录的类型定义。
  *
- * 字段事实的唯一来源是主工作区 Java 源码（`script/schema/` 与 `spi/`）；本文件只描述目录形状。
+ * 字段事实的开发期来源是模组客户端命令导出的 `schema.json`（`SchemaExporter.exportAll()`）；
+ * 导出物没有的运行时常量与编辑期元数据由补充目录提供。本文件只描述目录形状。
  */
 
 export type Segment = 'meta' | 'tracks' | 'triggers' | 'models' | 'curveTypes' | 'script_structure'

@@ -1,5 +1,7 @@
 /**
- * 目录组装与查询：合并六段字段登记、建索引、跑自检、深冻结，并提供按段查询的 `CatalogIndex`。
+ * 目录装载与查询：读取开发期生成的完整目录，建索引、跑自检、深冻结，
+ * 并提供按段查询的 `CatalogIndex`。生成规则见 `legacyCatalog.ts` / `generatedCatalog.ts`
+ * 与 `scripts/sync-schema-catalog.mjs`。
  */
 import type {
   ClipRegistrationCatalog,
@@ -13,25 +15,8 @@ import type {
   Segment,
   TrackCatalog,
 } from './types.ts'
-import { META_FIELDS } from './catalog/meta.ts'
-import {
-  SCREEN_LAYER_DYNAMIC,
-  SCREEN_LAYER_SPACE,
-  SCREEN_LAYERS,
-  SCREEN_LAYER_VALUE_TYPE,
-} from './catalog/screenLayers.ts'
-import { PLAY_CONTROL_FIELDS, TRACK_OBJECTS, TRACK_ORDER } from './catalog/tracks.ts'
-import { CONTINUITY_FIELDS, TRIGGER_CONDITIONS, TRIGGER_FIELDS, TRIGGER_TYPES } from './catalog/triggers.ts'
-import {
-  MODEL_DOMAINS,
-  MODEL_FALLBACK,
-  MODEL_MAX_DEPTH,
-  MODEL_MAX_NODES,
-  MODEL_PARAMS,
-  MODEL_TYPES,
-} from './catalog/models.ts'
-import { CURVE_CAPABILITIES, CURVE_PARAMS, CURVE_TYPES } from './catalog/curveTypes.ts'
-import { SCRIPT_ENUMS, SCRIPT_SECTIONS } from './catalog/scriptStructure.ts'
+import { CONTINUITY_FIELDS } from './catalog/triggers.ts'
+import generatedCatalog from './generated/catalog.json' with { type: 'json' }
 import { validateCatalog } from './validate.ts'
 
 export { computeCatalogHash } from './hash.ts'
@@ -471,64 +456,33 @@ function cloneDiscovered(items: readonly DiscoveredType[]): DiscoveredType[] {
   return items.map((item) => ({ type: item.type, sourceRef: item.sourceRef }))
 }
 
-/** 组装六段目录、跑索引与自检，返回深冻结对象。 */
+/** 开发期生成的完整目录；运行期只做复制、来源覆盖与共享对象恢复。 */
+const GENERATED_CATALOG = generatedCatalog as unknown as FieldCatalog
+
+/**
+ * 返回开发期生成的目录，跑索引与自检后深冻结。
+ *
+ * `sourceCommit` 由调用方覆盖（工作台 / 自检用各自的会话标签），缺省使用生成物
+ * 记录的真实模组提交。JSON 不能表达共享引用：`playControl` 在七轨间是同一份声明，
+ * 这里按导出顺序恢复成同一数组，避免 `indexCatalog` 把重复 id 判成冲突。
+ */
 export function buildCatalog(
-  sourceCommit: string,
+  sourceCommit: string = GENERATED_CATALOG.sourceCommit,
   discovered: FieldCatalog['discovered'] = { tracks: [], triggers: [] },
 ): FieldCatalog {
-  const tracks: Record<string, TrackCatalog> = {}
-  for (const type of TRACK_ORDER) {
-    tracks[type] = {
-      playControl: PLAY_CONTROL_FIELDS,
-      objects: TRACK_OBJECTS[type] ?? [],
-      clipTypes: {},
-      extensions: {},
+  const catalog = structuredClone(GENERATED_CATALOG)
+  const tracks = Object.values(catalog.tracks)
+  const sharedPlayControl = tracks[0]?.playControl
+  if (sharedPlayControl !== undefined) {
+    for (const track of tracks) {
+      track.playControl = sharedPlayControl
     }
   }
-
-  const models: Record<string, ModelCatalog> = {}
-  for (const type of MODEL_TYPES) {
-    models[type] = {
-      params: MODEL_PARAMS[type] ?? [],
-      domains: [...MODEL_DOMAINS],
-      maxDepth: MODEL_MAX_DEPTH,
-      maxNodes: MODEL_MAX_NODES,
-      fallback: MODEL_FALLBACK,
-    }
-  }
-
-  const curveTypes: Record<string, CurveCatalog> = {}
-  for (const type of CURVE_TYPES) {
-    curveTypes[type] = {
-      capabilities: [...(CURVE_CAPABILITIES[type] ?? [])],
-      params: CURVE_PARAMS[type] ?? [],
-    }
-  }
-
-  const catalog: FieldCatalog = {
-    catalogHash: '',
-    sourceCommit,
-    meta: META_FIELDS,
-    screenLayers: {
-      fixed: [...SCREEN_LAYERS],
-      spaces: { ...SCREEN_LAYER_SPACE },
-      valueType: SCREEN_LAYER_VALUE_TYPE,
-      dynamic: SCREEN_LAYER_DYNAMIC,
-    },
-    tracks,
-    triggers: {
-      types: [...TRIGGER_TYPES],
-      conditions: TRIGGER_CONDITIONS,
-      triggerFields: TRIGGER_FIELDS,
-      judgments: {},
-    },
-    models,
-    curveTypes,
-    scriptStructure: { sections: SCRIPT_SECTIONS, enums: SCRIPT_ENUMS },
-    discovered: {
-      tracks: cloneDiscovered(discovered.tracks),
-      triggers: cloneDiscovered(discovered.triggers),
-    },
+  catalog.catalogHash = ''
+  catalog.sourceCommit = sourceCommit
+  catalog.discovered = {
+    tracks: cloneDiscovered(discovered.tracks),
+    triggers: cloneDiscovered(discovered.triggers),
   }
 
   indexCatalog(catalog)

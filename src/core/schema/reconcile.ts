@@ -30,10 +30,19 @@ export interface DriftMeta {
   capturedAt: string
 }
 
+/**
+ * `catalogFromSchemaGet` 的转换选项。
+ *
+ * 缺省行为保持对账语义不变：`script_structure` 中带 `fields` 的对象容器被展开，
+ * 只有叶子字段进入目录。开发期生成目录时传 `keepObjectContainers: true`，
+ * 让 `clips.exit` / `rules.policy` 这类容器也保留为可编辑条目。
+ */
+export interface SchemaGetOptions {
+  keepObjectContainers?: boolean
+}
+
 type JsonRecord = Record<string, unknown>
 
-/** `SchemaExporter.scriptStructure()` 的字段表（含 additive 的 `clip_extensions` / `judgment`）。 */
-const SCRIPT_FIELD_SECTIONS = ['clips', 'rules', 'rule_bindings', 'paths', 'clip_extensions', 'judgment'] as const
 /** 对账的段处理顺序：覆盖全部 `Segment`，逐段独立比对。 */
 const SEGMENT_ORDER: Segment[] = ['meta', 'tracks', 'triggers', 'models', 'curveTypes', 'script_structure']
 
@@ -72,6 +81,33 @@ function defaultState(def: JsonRecord): { value: unknown; has: boolean } {
     return { value: null, has: false }
   }
   return { value: def.default, has: true }
+}
+
+/**
+ * 曲线 `VECTOR` 缺省值在 wire 上是 `Vec3.toString()` 的 `"(x, y, z)"` 文本，
+ * 目录类型要求 `{ x, y, z }`。解析失败时原样返回，让 `validateCatalog` 继续报错，
+ * 不把无法识别的值静默转换成缺省向量。
+ */
+function vectorDefault(value: unknown): unknown {
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    const record = value as JsonRecord
+    const x = asNumber(record.x)
+    const y = asNumber(record.y)
+    const z = asNumber(record.z)
+    return x !== undefined && y !== undefined && z !== undefined ? { x, y, z } : value
+  }
+  if (typeof value !== 'string') {
+    return value
+  }
+  const match = /^\(\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*\)$/.exec(value.trim())
+  if (match === null) {
+    return value
+  }
+  const [x, y, z] = match.slice(1).map(Number)
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return value
+  }
+  return { x, y, z }
 }
 
 /** `FieldDef` → `FieldEntry`；`id` 由调用方按段规则拼。 */
@@ -401,10 +437,11 @@ function curveTypesFromSchemaGet(value: unknown): Record<string, CurveCatalog> {
           continue
         }
         const state = defaultState(defRecord)
+        const kind = (asString(defRecord.kind) ?? 'NUMBER') as CurveParamEntry['kind']
         const param: CurveParamEntry = {
           key,
-          kind: (asString(defRecord.kind) ?? 'NUMBER') as CurveParamEntry['kind'],
-          default: state.value,
+          kind,
+          default: kind === 'VECTOR' ? vectorDefault(state.value) : state.value,
           hasDefault: state.has,
           required: defRecord.required === true,
           sourceRef: '',
@@ -426,7 +463,7 @@ function curveTypesFromSchemaGet(value: unknown): Record<string, CurveCatalog> {
   return curveTypes
 }
 
-function scriptStructureFromSchemaGet(value: unknown): ScriptStructureCatalog {
+function scriptStructureFromSchemaGet(value: unknown, keepObjectContainers: boolean): ScriptStructureCatalog {
   const sections: Record<string, FieldEntry[]> = {}
   const enums: Record<string, string[]> = {}
   const record = asObject(value)
@@ -442,6 +479,13 @@ function scriptStructureFromSchemaGet(value: unknown): ScriptStructureCatalog {
       }
       const nested = asObject(defRecord.fields)
       if (asString(defRecord.type) === 'object' && nested !== undefined) {
+        if (keepObjectContainers) {
+          const list = sections[section] ?? []
+          list.push(
+            entryFromFieldDef('script_structure', [section], `script.${section}.${key}`, key, defRecord, true),
+          )
+          sections[section] = list
+        }
         collect(`${section}.${key}`, nested)
         continue
       }
@@ -453,10 +497,20 @@ function scriptStructureFromSchemaGet(value: unknown): ScriptStructureCatalog {
     }
   }
 
-  for (const section of SCRIPT_FIELD_SECTIONS) {
-    const sectionRecord = asObject(record[section])
+  // 段名不写死：导出新增对象段时直接进入 sections，新增字符串数组时进入 enums。
+  // `condition_fact_types` 是「事实类型 → 字段表」，单独展开，不当作普通段。
+  for (const [name, value] of Object.entries(record)) {
+    if (name === 'condition_fact_types') {
+      continue
+    }
+    const sectionRecord = asObject(value)
     if (sectionRecord !== undefined) {
-      collect(section, sectionRecord)
+      collect(name, sectionRecord)
+      continue
+    }
+    const enumValues = asStringArray(value)
+    if (enumValues !== undefined) {
+      enums[name] = enumValues
     }
   }
 
@@ -470,12 +524,6 @@ function scriptStructureFromSchemaGet(value: unknown): ScriptStructureCatalog {
     }
   }
 
-  for (const name of ['action_types', 'exit_kinds', 'schedule_kinds']) {
-    const values = asStringArray(record[name])
-    if (values !== undefined) {
-      enums[name] = values
-    }
-  }
   if (factTypes !== undefined) {
     enums.condition_fact_types = Object.keys(factTypes)
   }
@@ -484,7 +532,11 @@ function scriptStructureFromSchemaGet(value: unknown): ScriptStructureCatalog {
 }
 
 /** `schema.get` 响应 → 目录。缺失的段/键留空；`sourceRef` 为空字符串（远端没有源码锚点）。 */
-export function catalogFromSchemaGet(response: unknown, sourceCommit: string): FieldCatalog {
+export function catalogFromSchemaGet(
+  response: unknown,
+  sourceCommit: string,
+  options: SchemaGetOptions = {},
+): FieldCatalog {
   const root = asObject(response)
   return {
     catalogHash: '',
@@ -495,7 +547,7 @@ export function catalogFromSchemaGet(response: unknown, sourceCommit: string): F
     triggers: triggersFromSchemaGet(root?.triggers),
     models: modelsFromSchemaGet(root?.models),
     curveTypes: curveTypesFromSchemaGet(root?.curveTypes),
-    scriptStructure: scriptStructureFromSchemaGet(root?.script_structure),
+    scriptStructure: scriptStructureFromSchemaGet(root?.script_structure, options.keepObjectContainers === true),
     discovered: { tracks: [], triggers: [] },
   }
 }

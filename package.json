@@ -27,7 +27,11 @@
     "verify:09": "node --experimental-strip-types src/workbench/verify-09.ts",
     "verify:10": "node --experimental-strip-types src/workbench/verify-10.ts",
     "verify:11": "node --experimental-strip-types src/workbench/verify-11.ts",
+    "verify:real-export": "node --experimental-strip-types src/core/schema/verify-real-export.ts",
+    "verify:generated": "node --experimental-strip-types src/core/schema/verify-generated.ts",
     "verify:all": "node scripts/verify-all.mjs",
+    "schema:sync": "node --experimental-strip-types scripts/sync-schema-catalog.mjs",
+    "schema:check": "node --experimental-strip-types scripts/sync-schema-catalog.mjs --check",
     "typecheck": "vue-tsc --noEmit",
     "fixtures:12": "node --experimental-strip-types src/workbench/emit-fixtures-12.ts",
     "release:local": "npm run build && npm run electron:build && node scripts/verify-release-assets.mjs && npm run e2e:system:smoke -- --exe release/win-unpacked/ImmersiveCinematicsEditor.exe --hold 3000"

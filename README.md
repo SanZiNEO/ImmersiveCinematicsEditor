@@ -32,6 +32,7 @@ ImmersiveCinematics 的独立 WebUI 编辑器：在游戏外用图形界面编�
 | `build/` | 打包图标 |
 | `electron-builder.yml` | Windows NSIS 打包配置 |
 | `FEATURE_CHECKLIST.md` | 功能清单 |
+| `docs/schema-development.md` | Schema 导出、生成、补充元数据与真实导出回归 |
 
 ## 开发
 
@@ -42,7 +43,20 @@ npm run electron:dev    # Electron 窗口
 npm run electron:build  # Windows NSIS 安装包，输出到 release/
 ```
 
-没连游戏时编辑器以离线演示模式运行（示例脚本 + 内置 schema），可以单独浏览界面。
+没连游戏时编辑器以离线演示模式运行（示例脚本 + 由模组导出生成的字段目录），可以单独浏览界面。
+
+### Schema 同步
+
+字段目录以主模组导出的 `schema.json` 为唯一来源，运行期读取
+`src/core/schema/generated/catalog.json`。主模组字段变化后，先在游戏内执行
+`/icinematics_export_schema`，再重新生成并提交目录：
+
+```sh
+npm run schema:sync -- "D:/path/to/immersive_cinematics/exports/schema.json" --source-commit <主模组完整 commit>
+```
+
+不要手改生成物，也不要在 `catalog/*.ts` 里补字段声明。完整流程、补充元数据边界与
+真实导出回归见 [docs/schema-development.md](docs/schema-development.md)。
 
 ### 交互走查
 
@@ -64,7 +78,8 @@ npm run e2e:system:review -- --fixture "D:\path\script.json" # 可选本地 JSON
 ## 注意事项
 
 - 握手 `hello_ack` 携带主模组上报的 `version`，但当前协议不做兼容校验：编辑器与模组版本错配时不会报错，需要人工确认。
-- 离线演示用的 `src/demo.ts` schema 与 `src/types.ts` 类型是手工维护的，主模组字段变更时需要同步。
+- `src/demo.ts` 的离线演示脚本仍是手写样例，不代表字段目录；生产目录只随
+  `generated/catalog.json` 更新，主模组字段变更按「Schema 同步」重新生成。
 
 ## 发布
 

@@ -191,7 +191,7 @@ export class WorkbenchApp {
     this.services = this.serviceRegistry
     this.diagnostics = new DiagnosticsStore()
     this.host = options.host ?? createHost()
-    this.fieldCatalog = buildCatalog('editor-04')
+    this.fieldCatalog = buildCatalog()
     // 稳定 facade：DocumentServiceImpl / CATALOG_SERVICE / 面板都拿同一个对象，
     // Schema 导入只在 facade 内替换当前索引，不 remove / re-provide、不重建工作台。
     this.schemaCatalog = new SchemaCatalogSession(this.fieldCatalog, this.diagnostics)

@@ -1,8 +1,16 @@
 # Inspector 字段事实目录
 
-> 本文件是由 `buildCatalog()` 运行时输出直接导出的**事实清单**，用于回答「有哪些字段、路径是什么、类型/模式/枚举/范围/依赖是什么」。它不描述右侧面板的现有 UI，也不替任何方案做分组；`section` 只作为 schema 索引。
+> **状态：历史快照。** 本文生成于字段目录仍由手写 `catalog/*.ts` 组装的时期；计数与条目
+> 不再代表当前目录（例如 EVENT 已扩到 12 个 objects，`meta` 已改为导出生成的 22 个字段
+> 加 2 个 parse-only 键）。当前字段事实以 `src/core/schema/generated/catalog.json` 与
+> `node --experimental-strip-types src/core/schema/verify-real-export.ts` 为准；本文保留
+> 用于 `section` 分组与字段语义参考。
 
-- 源码范围：`src/core/schema/index.ts` 的 `buildCatalog`，以及它引用的 `catalog/{meta,tracks,screenLayers,scriptStructure,models,curveTypes}.ts`。
+> 本文件用于回答「有哪些字段、路径是什么、类型/模式/枚举/范围/依赖是什么」。它不描述
+> 右侧面板的现有 UI，也不替任何方案做分组；`section` 只作为 schema 索引。
+
+- 生成时源码范围：旧的 `src/core/schema/index.ts` `buildCatalog`，以及它引用的
+  `catalog/{meta,tracks,screenLayers,scriptStructure,models,curveTypes}.ts`。
 - 汇编入口：[buildCatalog](../src/core/schema/index.ts#L383)；字段形状：[FieldEntry](../src/core/schema/types.ts#L44)。
 - 取数方式：用 `node --experimental-strip-types --input-type=module` 导入 `buildCatalog` 并序列化（见文末「核对」）。不是从 UI 或旧文档推断。
 - 明确排除：`triggers` 目录（`catalog/triggers.ts`）与 `discovered` 第三方登记不属于本清单的六段；它们存在，但不在本文件逐条展开。
