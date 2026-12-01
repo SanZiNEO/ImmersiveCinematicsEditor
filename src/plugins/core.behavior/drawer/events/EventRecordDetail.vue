@@ -14,8 +14,8 @@
 import { computed, ref, watch } from 'vue'
 import type { DocCommand } from '../../../../core/doc/commands.ts'
 import { isJsonObject } from '../../../../core/doc/json.ts'
-import type { JsonObject, JsonValue } from '../../../../core/doc/types.ts'
-import { EVENT_COMMAND_TYPE, MOD_EVENT_FORBIDDEN_KEYS, recordAllowedKeys } from '../../../../core/schema/catalog/behaviorEvents.ts'
+import type { JsonObject } from '../../../../core/doc/types.ts'
+import { MOD_EVENT_FORBIDDEN_KEYS, recordAllowedKeys } from '../../../../core/schema/catalog/behaviorEvents.ts'
 import type { CatalogIndex } from '../../../../core/schema/index.ts'
 import {
   RECORD_COPY_OFFSET,
@@ -90,8 +90,6 @@ const error = ref('')
 const notice = ref('')
 
 const drafts = ref<Record<string, string>>({})
-const positionMode = ref<'none' | 'absolute' | 'relative'>('none')
-const positionDraft = ref({ a: '', b: '' })
 const timeDraft = ref(String(props.node.time))
 const fallbackEventDraft = ref('')
 
@@ -119,23 +117,6 @@ function resetDrafts(): void {
     }
   }
   drafts.value = next
-
-  const position = current?.position
-  if (position !== undefined && typeof position === 'object' && position !== null && !Array.isArray(position)) {
-    const record = position as Record<string, JsonValue>
-    positionMode.value = Object.prototype.hasOwnProperty.call(record, 'dx') ? 'relative' : 'absolute'
-    const firstKey = Object.prototype.hasOwnProperty.call(record, 'dx') ? 'dx' : 'x'
-    const secondKey = firstKey === 'dx' ? 'dz' : 'z'
-    const first = record[firstKey]
-    const second = record[secondKey]
-    positionDraft.value = {
-      a: typeof first === 'number' ? String(first) : '',
-      b: typeof second === 'number' ? String(second) : '',
-    }
-  } else {
-    positionMode.value = 'none'
-    positionDraft.value = { a: '', b: '' }
-  }
 
   fallbackEventDraft.value = fallbackSnapshot.value.eventType ?? ''
 }
@@ -198,37 +179,6 @@ function commitText(key: string): void {
     return
   }
   commitEdits([{ key, value: draft }], key)
-}
-
-function commitPosition(): void {
-  if (positionMode.value === 'none') {
-    commitEdits([{ key: 'position', remove: true }], 'position')
-    return
-  }
-  const first = Number(positionDraft.value.a.trim())
-  const second = Number(positionDraft.value.b.trim())
-  if (positionDraft.value.a.trim() === '' || positionDraft.value.b.trim() === '') {
-    error.value = 'position 需要两个数字分量'
-    return
-  }
-  if (!Number.isFinite(first) || !Number.isFinite(second)) {
-    error.value = 'position 的分量必须是有限数字'
-    return
-  }
-  const value: JsonObject = positionMode.value === 'absolute'
-    ? { x: first, z: second }
-    : { dx: first, dz: second }
-  commitEdits([{ key: 'position', value }], 'position')
-}
-
-function switchPositionMode(mode: 'none' | 'absolute' | 'relative'): void {
-  if (positionMode.value === mode) {
-    return
-  }
-  positionMode.value = mode
-  if (mode === 'none') {
-    commitPosition()
-  }
 }
 
 function commitTime(): void {
@@ -500,16 +450,6 @@ function severityLabel(severity: 'error' | 'warn' | 'info'): string {
           对象级缺省只影响未覆盖（未显式写该字段）的记录；已写记录保持不变，不会被回填。
         </p>
       </template>
-
-      <template v-else>
-        <template v-if="fallback !== null">
-          <p class="event-detail__fallback-row">
-            event_type：<code>{{ fallbackEventType ?? '未写' }}</code>
-          </p>
-        </template>
-        <p v-else class="event-detail__fallback-row">该对象没有显式对象级缺省。</p>
-        <p class="event-detail__hint">记录未写该字段时回退到这里；修改对象级缺省不会回填已经写字段的记录。</p>
-      </template>
     </div>
 
     <p v-if="isModEvent" class="event-detail__banner" role="status">
@@ -535,90 +475,8 @@ function severityLabel(severity: 'error' | 'warn' | 'info'): string {
     </div>
 
     <template v-if="body !== null">
-      <!-- EVENT 字段 -->
-      <template v-if="!isModEvent">
-        <div class="event-detail__field">
-          <label class="event-detail__label" for="event-record-command">command</label>
-          <textarea
-            id="event-record-command"
-            v-model="drafts.command"
-            class="event-detail__textarea"
-            rows="3"
-            spellcheck="false"
-            placeholder="空串 = 占位：已触发但不执行"
-            @blur="commitText('command'); onFieldBlur()"
-          ></textarea>
-          <p class="event-detail__hint">
-            多条命令用 <code>&&</code> 分隔，原样保留不拆段；前导斜杠仅警告并保留原文。
-          </p>
-        </div>
-
-        <div class="event-detail__field">
-          <span class="event-detail__label">event_type</span>
-          <p class="event-detail__readonly">
-            当前唯一合法值 <code>{{ EVENT_COMMAND_TYPE }}</code>
-            <template v-if="typeof body.event_type === 'string'">
-              ；记录级写为 <code>{{ body.event_type }}</code>
-            </template>
-          </p>
-          <p class="event-detail__hint">EVENT 不是扩展点；写其他值会被校验器拒绝。</p>
-        </div>
-
-        <div class="event-detail__field">
-          <span class="event-detail__label">position</span>
-          <div class="event-detail__position">
-            <select
-              class="event-detail__select"
-              :value="positionMode"
-              @change="switchPositionMode(($event.target as HTMLSelectElement).value as 'none' | 'absolute' | 'relative')"
-            >
-              <option value="none">未设置</option>
-              <option value="absolute">{x, z} 绝对（世界坐标）</option>
-              <option value="relative">{dx, dz} 相对脚本激活位置</option>
-            </select>
-            <template v-if="positionMode !== 'none'">
-              <input
-                v-model="positionDraft.a"
-                class="event-detail__input event-detail__input--number"
-                type="number"
-                step="any"
-                :aria-label="positionMode === 'absolute' ? 'x' : 'dx'"
-                @blur="commitPosition(); onFieldBlur()"
-                @keydown.enter.prevent="commitPosition(); onFieldBlur()"
-              />
-              <input
-                v-model="positionDraft.b"
-                class="event-detail__input event-detail__input--number"
-                type="number"
-                step="any"
-                :aria-label="positionMode === 'absolute' ? 'z' : 'dz'"
-                @blur="commitPosition(); onFieldBlur()"
-                @keydown.enter.prevent="commitPosition(); onFieldBlur()"
-              />
-            </template>
-          </div>
-          <p class="event-detail__hint">
-            恰好两个键，两套互斥；只有水平两轴。带位置的记录不足两条时不驱动移动；
-            相对坐标的基准是脚本激活位置（触发点），不是片段起点。
-          </p>
-        </div>
-
-        <div class="event-detail__field">
-          <label class="event-detail__label" for="event-record-id">id（可选高级字段）</label>
-          <input
-            id="event-record-id"
-            v-model="drafts.id"
-            class="event-detail__input"
-            type="text"
-            @blur="commitText('id'); onFieldBlur()"
-            @keydown.enter.prevent="commitText('id'); onFieldBlur()"
-          />
-          <p class="event-detail__hint">运行时忽略，不参与身份与去重；保留原值，不自动生成。</p>
-        </div>
-      </template>
-
       <!-- MOD_EVENT 字段 -->
-      <template v-else>
+      <template v-if="isModEvent">
         <div class="event-detail__field">
           <label class="event-detail__label" for="event-record-event-type">
             event_type

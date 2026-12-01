@@ -555,11 +555,34 @@ function audioObjects(): FieldEntry[] {
   ]
 }
 
-/** `TrackSchemas.eventObjects()`（`:381`）。 */
+/**
+ * `TrackSchemas.eventObjects()`（`:381`）。
+ *
+ * EVENT 的记录体是 `command` 的离散字符串（mode=event + type=string）：关键帧 `value` 是命令原文，
+ * 静态 `value` 是 time=0 的命令。位置 / 朝向是对象级属性，不属于离散记录。
+ * 旧 `objects.event`（event_record）与对象级 `event_type` 已从契约删除，不再登记。
+ */
 function eventObjects(): FieldEntry[] {
   return [
-    eventRecord('EVENT', 'event', 'event', 'TrackSchemas#eventObjects:383'),
-    valueOnly('EVENT', 'event_type', 'string', 'command', { section: 'event' }, 'TrackSchemas#eventObjects:385'),
+    objectEntry('EVENT', 'command', 'event', 'string', 'none', null, { section: 'event' }, 'TrackSchemas#eventObjects:383'),
+    animated('EVENT', 'position.x', 'float', 'linear', null, { section: 'position' }, 'TrackSchemas#eventObjects:385'),
+    animated('EVENT', 'position.y', 'float', 'linear', null, { section: 'position' }, 'TrackSchemas#eventObjects:386'),
+    animated('EVENT', 'position.z', 'float', 'linear', null, { section: 'position' }, 'TrackSchemas#eventObjects:387'),
+    valueOnly('EVENT', 'position_mode', 'enum', 'relative', {
+      enumValues: ['relative', 'absolute'],
+      section: 'position',
+    }, 'TrackSchemas#eventObjects:388'),
+    animated('EVENT', 'yaw', 'float', 'angle', null, { unit: 'degree', section: 'orientation' }, 'TrackSchemas#eventObjects:391'),
+    animated('EVENT', 'pitch', 'float', 'linear', null, { unit: 'degree', section: 'orientation' }, 'TrackSchemas#eventObjects:393'),
+    valueOnly('EVENT', 'rotation_mode', 'enum', 'direct', {
+      enumValues: ['direct', 'smooth'],
+      section: 'orientation',
+    }, 'TrackSchemas#eventObjects:395'),
+    valueOnly('EVENT', 'look_at', 'bool', false, { section: 'orientation' }, 'TrackSchemas#eventObjects:397'),
+    // 与 CAMERA 的 coordinate 点源一样是世界坐标，不受 position_mode 影响。
+    animated('EVENT', 'look_at_target_x', 'float', 'linear', null, { section: 'orientation' }, 'TrackSchemas#eventObjects:399'),
+    animated('EVENT', 'look_at_target_y', 'float', 'linear', null, { section: 'orientation' }, 'TrackSchemas#eventObjects:400'),
+    animated('EVENT', 'look_at_target_z', 'float', 'linear', null, { section: 'orientation' }, 'TrackSchemas#eventObjects:401'),
   ]
 }
 

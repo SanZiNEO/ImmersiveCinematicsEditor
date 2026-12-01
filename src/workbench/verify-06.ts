@@ -482,14 +482,14 @@ function main(): void {
     })
     const eventRow = buildPropertyRows({
       clipKey: 'c1',
-      clip: { objects: { event: { keyframes: [{ time: 1, value: { command: 'say hi' } }] } } },
+      clip: { objects: { command: { keyframes: [{ time: 1, value: 'say hi' }] } } },
       trackType: 'EVENT',
       catalog,
-    }).find((row) => row.path === 'event')
+    }).find((row) => row.path === 'command')
     void rows
     const viewport = { ...DEFAULT_VIEWPORT, width: 800, height: 200 }
     const timing = { duration: 4, infinite: false }
-    const selection: KeyframeSelection[] = [{ clipKey: 'c1', path: 'event', time: 1 }]
+    const selection: KeyframeSelection[] = [{ clipKey: 'c1', path: 'command', time: 1 }]
 
     check('06-04 几何：事件行存在', eventRow !== undefined)
     const eventNodes = nodesOfRow({
@@ -932,17 +932,17 @@ function main(): void {
       timeline: {
         tracks: [{
           type: 'EVENT',
-          clips: [{ start_time: 0, duration: 4, objects: { event: { keyframes: [{ time: 1, value: { command: 'say hi' } }] } } }],
+          clips: [{ start_time: 0, duration: 4, objects: { command: { keyframes: [{ time: 1, value: 'say hi' }] } } }],
         }],
       },
     })
     const eventKey = eventStore.clipKey
     check('06-07 命令：删除唯一事件记录被拒绝',
-      !eventStore.store.commit({ kind: 'object.removeKeyframes', clipKey: eventKey, targets: [{ path: 'event', time: 1 }] }).ok)
+      !eventStore.store.commit({ kind: 'object.removeKeyframes', clipKey: eventKey, targets: [{ path: 'command', time: 1 }] }).ok)
     check('06-07 命令：事件叶子不能关闭动画',
-      !eventStore.store.commit({ kind: 'object.disableAnimation', clipKey: eventKey, path: 'event' }).ok)
+      !eventStore.store.commit({ kind: 'object.disableAnimation', clipKey: eventKey, path: 'command' }).ok)
     check('06-07 命令：单条删除同样被拒绝',
-      !eventStore.store.commit({ kind: 'object.removeKeyframe', clipKey: eventKey, path: 'event', time: 1 }).ok)
+      !eventStore.store.commit({ kind: 'object.removeKeyframe', clipKey: eventKey, path: 'command', time: 1 }).ok)
   }
 
   // ── 13. 选择域驱动面板切换（06-12 补充；检查器改版） ─────────────

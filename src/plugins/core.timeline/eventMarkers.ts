@@ -49,7 +49,8 @@ export interface EventMarkerView {
   registryKey: string
   trackId: string
   trackType: string
-  objectPath: 'event' | 'mod_event'
+  /** 与读取模型一致：`command`（EVENT 新结构）/ `mod_event`；旧 `event` 只读节点不生成标记。 */
+  objectPath: EventMarker['objectPath']
   start: number
   duration: number
   infinite: boolean
@@ -62,6 +63,8 @@ export interface EventMarkerView {
   globalTime: number
   kind: EventMarkerKind
   label: string
+  /** 静态 `value` 记录：保留点击 / 定位，但不进入拖动手势。 */
+  static: boolean
   groupKey: string
 }
 
@@ -324,6 +327,7 @@ export function resolveMarkers(
       globalTime,
       kind: marker.kind,
       label: marker.label,
+      static: marker.static,
       groupKey,
     }
   })

@@ -1,7 +1,7 @@
 {
   "name": "behavior-events",
   "expect": [],
-  "doc": "EVENT 轨：t=0 空命令占位、一条多段命令（&& 分隔）、绝对位置 {x,z}、相对位置 {dx,dz}、命令加移动。第二条 EVENT 轨只放一条记录（L84 多轨提示为 warn，允许）。MOD_EVENT 轨：对象级 event_type/data 缺省、记录继承、记录覆盖、嵌套数据（对象/数组/字符串/有限数/布尔/null）。",
+  "doc": "EVENT 轨新结构：objects.command 关键帧字符串（t=0 空命令占位、&& 多段命令、命令移动共用对象级位置/朝向），第二条 EVENT 轨用静态 value 作为 t=0 命令；position.x/y/z、yaw/pitch、look_at_target_* 是对象级属性，不属于离散记录。L84 多轨提示为 warn，允许。MOD_EVENT 轨：对象级 event_type/data 缺省、记录继承、记录覆盖、嵌套数据（对象/数组/字符串/有限数/布尔/null）。",
   "meta": {
     "id": "behav_events",
     "name": "Behavior Events",
@@ -16,34 +16,29 @@
             "start_time": 0,
             "duration": 5,
             "objects": {
-              "event": {
-                "value": { "event_type": "command" },
+              "command": {
                 "keyframes": [
-                  {
-                    "time": 0,
-                    "value": { "command": "" }
-                  },
-                  {
-                    "time": 1,
-                    "value": { "command": "say hello && say world" }
-                  },
-                  {
-                    "time": 2,
-                    "value": { "position": { "x": 10, "z": 20 } }
-                  },
-                  {
-                    "time": 3,
-                    "value": { "position": { "dx": 3, "dz": -4 } }
-                  },
-                  {
-                    "time": 4,
-                    "value": {
-                      "command": "say move",
-                      "position": { "x": 5, "z": 5 }
-                    }
-                  }
+                  { "time": 0, "value": "" },
+                  { "time": 1, "value": "say hello && say world" },
+                  { "time": 4, "value": "say move" }
                 ]
-              }
+              },
+              "position.x": { "value": 12.5 },
+              "position.y": { "value": 64 },
+              "position.z": { "value": -3 },
+              "position_mode": { "value": "absolute" },
+              "yaw": {
+                "keyframes": [
+                  { "time": 0, "value": 0 },
+                  { "time": 4, "value": 90 }
+                ]
+              },
+              "pitch": { "value": -10 },
+              "rotation_mode": { "value": "smooth" },
+              "look_at": { "value": true },
+              "look_at_target_x": { "value": 100 },
+              "look_at_target_y": { "value": 70 },
+              "look_at_target_z": { "value": 100 }
             }
           }
         ]
@@ -55,14 +50,7 @@
             "start_time": 0,
             "duration": 5,
             "objects": {
-              "event": {
-                "keyframes": [
-                  {
-                    "time": 0,
-                    "value": { "command": "say second_track" }
-                  }
-                ]
-              }
+              "command": { "value": "say second_track" }
             }
           }
         ]

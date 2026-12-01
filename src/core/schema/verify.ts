@@ -187,7 +187,7 @@ async function main(): Promise<void> {
     CAMERA: 218,
     LETTERBOX: 2,
     AUDIO: 13,
-    EVENT: 2,
+    EVENT: 12,
     MOD_EVENT: 3,
     OVERLAY: 32,
     ADJUST: 72,
@@ -198,7 +198,7 @@ async function main(): Promise<void> {
     objectTotal += actual ?? 0
     expectEqual(`tracks.${type}.objects.length`, actual, expected)
   }
-  expectEqual('tracks.objects 合计', objectTotal, 342)
+  expectEqual('tracks.objects 合计', objectTotal, 352)
 
   expectEqual('sealed.triggers.types.length', sealed.triggers.types.length, 27)
   expectEqual('Object.keys(sealed.triggers.conditions).length', Object.keys(sealed.triggers.conditions).length, 27)
@@ -289,10 +289,13 @@ async function main(): Promise<void> {
 
   expectEqual("objectDef('CAMERA','zoom').interp", index.objectDef('CAMERA', 'zoom')?.interp, 'geometric')
 
-  const eventField = index.objectDef('EVENT', 'event')
-  expectEqual("objectDef('EVENT','event').mode", eventField?.mode, 'event')
-  expectEqual("objectDef('EVENT','event').type", eventField?.type, 'event_record')
-  expectEqual("objectDef('EVENT','event').interp", eventField?.interp, 'none')
+  const eventCommand = index.objectDef('EVENT', 'command')
+  expectEqual("objectDef('EVENT','command').mode", eventCommand?.mode, 'event')
+  expectEqual("objectDef('EVENT','command').type", eventCommand?.type, 'string')
+  expectEqual("objectDef('EVENT','command').interp", eventCommand?.interp, 'none')
+  expectEqual("objectDef('EVENT','command').section", eventCommand?.section, 'event')
+  check("objectDef('EVENT','event') 已删除（旧记录只读兼容）", index.objectDef('EVENT', 'event') === undefined)
+  check("objectDef('EVENT','event_type') 已删除（无对象级回退）", index.objectDef('EVENT', 'event_type') === undefined)
 
   expectEqual("objectDef('CAMERA','mask_width').min", index.objectDef('CAMERA', 'mask_width')?.min, 0)
 

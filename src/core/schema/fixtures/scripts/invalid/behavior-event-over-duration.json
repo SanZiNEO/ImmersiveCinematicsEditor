@@ -1,7 +1,7 @@
 {
   "name": "behavior-event-over-duration",
   "expect": ["事件超时长"],
-  "doc": "EVENT 记录 time=3 晚于片段时长 2 秒。validateEventRecord 报 L72（warn）：记录时刻超出片段定长范围。",
+  "doc": "EVENT 记录 time=3 晚于片段时长 2 秒。eventRecords 报 L72（warn）：记录时刻超出片段定长范围，运行期编译期丢弃。",
   "meta": {
     "id": "behav_bad_event_time",
     "name": "Behavior Event Over Duration",
@@ -16,9 +16,9 @@
             "start_time": 0,
             "duration": 2,
             "objects": {
-              "event": {
+              "command": {
                 "keyframes": [
-                  { "time": 3, "value": { "command": "say late" } }
+                  { "time": 3, "value": "say late" }
                 ]
               }
             }

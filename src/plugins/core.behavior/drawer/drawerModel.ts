@@ -20,7 +20,8 @@ import {
   referencesToBinding,
   bindingUsesGotoClip,
 } from '../../../features/behavior/bindings.ts'
-import { eventRecords, type EventRecordNode } from '../../../features/behavior/events.ts'
+import type { EventRecordNode } from '../../../features/behavior/events.ts'
+import { collectEventList } from './events/eventList.ts'
 import {
   parseTriggerNode,
   triggerIdentity,
@@ -249,7 +250,8 @@ export function buildBehaviorModel(
   })
 
   // ── 事件：按轨道类型 → 片段分组 ─────────────────────────────────────────────
-  const events = eventRecords(root)
+  // 读取仍以 `eventRecords(root)` 为单一来源；`collectEventList` 只做命令 / 旧格式 / MOD 分类。
+  const events = collectEventList(root).nodes
   const groupMap = new Map<string, EventGroup>()
   for (const entry of events) {
     const key = `${entry.trackType}:${entry.clipKey}`

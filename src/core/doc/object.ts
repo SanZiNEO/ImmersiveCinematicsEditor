@@ -3,10 +3,12 @@
  *
  * 与运行时同一口径：
  * - 属性对象只允许 `value` / `keyframes`，且至少一个；
- * - `mode=value` 禁止 keyframes；`mode=event` 必须非空 keyframes；`struct` 只能 value 且禁止 keyframes；
+ * - `mode=value` 禁止 keyframes；`event_record`（MOD_EVENT）的 mode=event 必须非空 keyframes；
+ *   `string`（EVENT `command`）的 mode=event 允许静态 `value` 单用（空 keyframes + value 合法）；
+ *   `struct` 只能 value 且禁止 keyframes；
  * - 关键帧时间：有限、`>= 0`、严格递增（相等 / 倒序拒绝，不排序「帮忙」）；
  * - 超界帧保留（`time > duration` 不报错，编译期过滤）；
- * - 空 keyframes 仅 `animated` 允许；
+ * - 空 keyframes 仅 `animated` 与带静态 value 的 string 事件允许（event_record 不允许）；
  * - 必填对象：无 value、无范围内关键帧、且目录无默认值 → parser 拒绝。
  *
  * 本模块不做「整帧快照」、不跨属性插值、不补默认值。
@@ -161,7 +163,13 @@ function readProperty(
 
   if (def !== undefined) {
     if (def.mode === 'event' && keyframes.length === 0) {
-      problem(problems, 'block', 'L12', 'mode=event 必须有 keyframes', memberPath(ctx.jsonPath, 'keyframes'))
+      // 模组 ObjectValidator.checkProperty：EVENT_RECORD 必须非空 keyframes；
+      // STRING（EVENT.command）允许静态 value 单用，空 keyframes + value 合法。
+      if (def.type === 'event_record') {
+        problem(problems, 'block', 'L12', 'mode=event 必须有 keyframes', memberPath(ctx.jsonPath, 'keyframes'))
+      } else if (!hasValue) {
+        problem(problems, 'block', 'L12', 'mode=event 需要 value 或非空 keyframes', memberPath(ctx.jsonPath, 'keyframes'))
+      }
     }
     if (def.required && !hasValue && !hasEffectiveKeyframe(keyframes, ctx.duration, ctx.infinite) && !def.hasDefault) {
       problem(problems, 'block', 'L19', '必填对象没有值/关键帧/默认值', ctx.jsonPath)

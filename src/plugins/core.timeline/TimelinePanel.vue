@@ -134,6 +134,10 @@ function onMarkerPointerDown(event: PointerEvent, view: EventMarkerView): void {
   event.preventDefault()
   focusPanel()
   markerDragMoved = false
+  // 静态 value 记录没有关键帧：保留点击 / 双击定位，不进入拖动手势。
+  if (view.static) {
+    return
+  }
   // 拖动只作用于主轴行内片段；独立片段 / 无起点记录不进入拖动手势。
   if (!view.attached) {
     return
@@ -1731,7 +1735,7 @@ function trackColorOf(type: string): string {
                     :key="view.refKey"
                     type="button"
                     class="event-marker"
-                    :class="[markerKindMeta(view.kind).styleClass, { 'event-marker--selected': controller.isMarkerSelected(view.refKey) }]"
+                    :class="[markerKindMeta(view.kind).styleClass, { 'event-marker--selected': controller.isMarkerSelected(view.refKey), 'event-marker--static': view.static }]"
                     :aria-label="markerKindMeta(view.kind).label"
                     :title="view.label"
                     @pointerdown="onMarkerPointerDown($event, view)"
@@ -2043,6 +2047,11 @@ function trackColorOf(type: string): string {
   background: var(--bg-raised);
   cursor: grab;
   touch-action: none;
+}
+
+/* 静态 value 记录不可拖动：不给拖动光标。 */
+.event-marker--static {
+  cursor: pointer;
 }
 
 .event-marker:focus-visible {

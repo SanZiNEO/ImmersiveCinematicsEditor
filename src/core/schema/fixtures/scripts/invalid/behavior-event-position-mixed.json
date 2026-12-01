@@ -1,7 +1,7 @@
 {
   "name": "behavior-event-position-mixed",
-  "expect": ["位置混写"],
-  "doc": "position 同时出现绝对坐标 x/z 与相对偏移 dx/dz。validateEventRecord 报 L76（block）：绝对与相对位置不得混写。",
+  "expect": ["未登记的对象路径", "旧 EVENT 记录对象"],
+  "doc": "旧 EVENT 记录对象 objects.event（position 混写 x/z 与 dx/dz）已从契约删除。结构层 readClip 报 L34（block，未登记的对象路径）；eventRecords 只读扫描原文并报 L90（info）迁移提示，原样保留、不当作新命令、不自动转换。",
   "meta": {
     "id": "behav_bad_position",
     "name": "Behavior Event Position Mixed",
@@ -17,6 +17,7 @@
             "duration": 2,
             "objects": {
               "event": {
+                "value": { "event_type": "command" },
                 "keyframes": [
                   {
                     "time": 0,

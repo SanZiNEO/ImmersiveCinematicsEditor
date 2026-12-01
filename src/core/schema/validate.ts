@@ -156,8 +156,9 @@ function checkMode(entry: FieldEntry, issues: string[]): void {
       }
       break
     case 'event':
-      if (type !== 'event_record') {
-        issues.push(`${where}: mode=event 的 type 必须是 event_record`)
+      // EVENT.command 是 mode=event + STRING；MOD_EVENT.mod_event 是 mode=event + EVENT_RECORD。
+      if (type !== 'event_record' && type !== 'string') {
+        issues.push(`${where}: mode=event 的 type 必须是 event_record 或 string`)
       }
       if (entry.interp !== undefined && entry.interp !== 'none') {
         issues.push(`${where}: mode=event 时 interp 必须为 none`)

@@ -17,9 +17,9 @@
             "duration": 2,
             "loop_mode": "pingpong",
             "objects": {
-              "event": {
+              "command": {
                 "keyframes": [
-                  { "time": 0, "value": { "command": "say pingpong" } }
+                  { "time": 0, "value": "say pingpong" }
                 ]
               }
             }

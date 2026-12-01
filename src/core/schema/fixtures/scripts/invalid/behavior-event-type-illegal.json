@@ -1,7 +1,7 @@
 {
   "name": "behavior-event-type-illegal",
-  "expect": ["事件类型非法"],
-  "doc": "EVENT 轨记录 event_type=movement，不在 EVENT 白名单 command 内。validateEventRecord 报 L74（error）：EVENT 事件类型未知。",
+  "expect": ["EVENT 记录值必须是命令字符串"],
+  "doc": "EVENT 新结构的记录值是命令字符串，这里写成数字 42。eventRecords 报 L75（block）；结构层对象值检查并行报一条 L16（同语义复检）。旧 event_type 已从契约删除，不再有 L74。",
   "meta": {
     "id": "behav_bad_event_type",
     "name": "Behavior Event Type Illegal",
@@ -16,12 +16,9 @@
             "start_time": 0,
             "duration": 2,
             "objects": {
-              "event": {
+              "command": {
                 "keyframes": [
-                  {
-                    "time": 0,
-                    "value": { "event_type": "movement" }
-                  }
+                  { "time": 0, "value": 42 }
                 ]
               }
             }

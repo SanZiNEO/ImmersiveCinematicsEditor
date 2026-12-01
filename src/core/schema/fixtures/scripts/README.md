@@ -66,7 +66,7 @@
 | `invalid/meta-unknown-key.json` | `未知字段` | 解析期 + 校验期 | `meta.no_such_field` 不在 `ScriptParser.META_KEYS`（23 键）里 |
 | `invalid/timeline-unknown-key.json` | `未知字段` | 解析期 + 校验期 | `timeline` 只允许 `tracks` / `loop_start` / `loop_end` |
 | `invalid/value-with-keyframes.json` | `mode=value 不允许 keyframes` | 解析期 + 校验期 | `mask_shape` 是 value 模式，不能带 keyframes |
-| `invalid/event-empty-keyframes.json` | `mode=event 必须有 keyframes` | 解析期 + 校验期 | EVENT 轨 `event` 空 keyframes 不合法 |
+| `invalid/event-empty-keyframes.json` | `mode=event 需要 value 或非空 keyframes` | 解析期 + 校验期 | EVENT 轨 `objects.command` 空 keyframes 且无静态 value 不合法；静态 `value` 单用合法（`event_record` 仍要求非空 keyframes） |
 | `invalid/keyframe-time-equal.json` | `单调递增` | 解析期 + 校验期 | 两帧同一 time |
 | `invalid/keyframe-time-desc.json` | `单调递增` | 解析期 + 校验期 | 第二帧 time 小于第一帧 |
 | `invalid/keyframe-time-negative.json` | `不能为负数` | 解析期 + 校验期 | 关键帧 time = -1 |
@@ -131,7 +131,7 @@
 | `behavior-triggers-requirements.json` | 前置五种形态：字符串简写（`script_played`）、对象形态 `script_started`、整段省略、自引用、自定义类型 | 自引用：域层内部码 `REQ_SELF_REFERENCE` 仅作域内标记，落盘判定一律取合同注册表 `L44` = error（`meta.triggers[3].requires[0].script`，单条）。跨脚本目标 `demo_other` 在单夹具无图索引下降级 unresolved，不阻断、不记缺失（见下节说明） |
 | `behavior-triggers-timing.json` | `delay=1.5`；location 球形 + `on_enter`；location 球形 + `continuity.sweep`；`dwell=20`；`window=40` 在 `all_of`；省略 `continuity`；`exit_buffer`；`poll_interval=40`；death 纯事件不带边缘字段 | 无 |
 | `behavior-rules.json` | 四条规则：时间条件配相机 + 覆盖层（单次）；位置 + 相机朝向配跳转；片段事实 + 规则事实配命令动作（事实调度）；暂停 / 恢复 / 退出 / 发声 / 调色（持有、无限等待）。绑定覆盖时间门中段、持有、五种调度各一条、五种出口各一条 | `BINDING_EXIT_SYNONYM_MIX`（L90，info）：同一 `clip_a` 多条绑定混用 `continue` / `return` / `end_execution`，三者当前行为一致，仅提示不阻断 |
-| `behavior-events.json` | 两条 EVENT 轨 + 一条 MOD_EVENT 轨：t=0 空命令占位、多段命令（`&&`）、绝对位置 `{x,z}`、相对位置 `{dx,dz}`、命令加移动；扩展事件对象级缺省、记录继承、记录覆盖、嵌套数据（对象 / 数组 / 字符串 / 有限数 / 布尔 / null） | `L84`（warn）：检测到 2 条 EVENT 轨；既有扫描器把提示池复制到每个记录节点，故同一提示按节点重复下发 |
+| `behavior-events.json` | 两条 EVENT 轨 + 一条 MOD_EVENT 轨：`objects.command` 关键帧字符串（t=0 空命令占位、多段命令 `&&`）、第二条轨静态 value 作为 t=0 命令；对象级 position.x/y/z + position_mode、yaw/pitch（angle/linear）、rotation_mode、look_at、look_at_target_* 不属于离散记录；扩展事件对象级缺省、记录继承、记录覆盖、嵌套数据（对象 / 数组 / 字符串 / 有限数 / 布尔 / null） | `L84`（warn）：检测到 2 条 EVENT 轨；既有扫描器把提示池复制到每个记录节点，故同一提示按节点重复下发 |
 
 ### 非法夹具（`invalid/behavior-*.json`）
 
@@ -152,15 +152,15 @@
 | `behavior-binding-gate-out-of-bounds.json` | 时间门越界 | `BINDING_GATE_OOB` | `L56` | block（内部 error） | 结构层遗留旧绑定检查并行报一条 `L30`（同语义复检），不算第二类判定 |
 | `behavior-binding-schedule-fact-unknown.json` | 事实调度指向未知绑定 | `BINDING_SCHEDULE_BINDING_UNKNOWN` | `L56` | block | 结构层遗留事实引用检查并行报一条 `L33`；`L56` 两条为同一未知绑定引用在引用索引与调度事实两处登记，同语义，不算第二类判定 |
 | `behavior-event-over-duration.json` | 事件记录超片段时长 | `L72` | `L72` | warn | — |
-| `behavior-event-position-mixed.json` | 绝对 / 相对位置混写 | `L76` | `L76` | block | 结构层遗留对象成员 / 形态检查并行报一条 `L16`（同语义复检），不算第二类判定 |
-| `behavior-event-type-illegal.json` | EVENT 事件类型非法 | `L74` | `L74` | error | — |
+| `behavior-event-position-mixed.json` | 旧 `objects.event` 记录对象（position 混写）只读兼容 | 结构层 `L34` + 旧对象迁移提示 `L90` | `L34`（block）/ `L90`（info） | block + info | 新契约已删除旧结构；原样保留、不当作新命令、不自动转换，保存被 `L34` 阻断直到迁移 |
+| `behavior-event-type-illegal.json` | EVENT 记录值非字符串 | `L75` | `L75` | block | 结构层对象值检查并行报一条 `L16`（同语义复检）；旧 `event_type` 判定（L74）已随契约删除 |
 | `behavior-mod-event-data-array.json` | 扩展事件 `data` 顶层为数组 | `L82` | `L82` | block | 结构层遗留对象成员 / 形态检查并行报一条 `L16`（同语义复检），不算第二类判定 |
 | `behavior-mod-event-record-id.json` | MOD_EVENT 记录体写 `id` | `L80` | `L80` | block | 结构层遗留对象成员 / 形态检查并行报一条 `L16`（同语义复检），不算第二类判定 |
 | `behavior-event-pingpong.json` | 乒乓模式用在事件轨 | 结构层内联片段检查 | `L85` | error | 仅对内联片段（`timeline.tracks[*].clips[*]`）判定；独立片段路径服务端不经 `ObjectValidator.validate`。服务端依据 `ObjectValidator.java:176-183` `rejectPingpong` |
 
 ### 无法用夹具表达的判定
 
-本轮 11-16 非法清单的 20 类判定均已落地为夹具；乒乓模式用在事件轨由 `behavior-event-pingpong.json`（`L85`）覆盖。
+本轮 11-16 非法清单的事件判定已落地为夹具；旧结构判定（L73 / L74 / L76 / L77）随 `objects.event` 删除只保留为只读兼容说明，新契约不再产生。乒乓模式用在事件轨由 `behavior-event-pingpong.json`（`L85`）覆盖。
 服务端 `ObjectValidator.rejectPingpong` 对独立片段路径不经 `ObjectValidator.validate`，
 该路径的乒乓拒绝仍以真游戏实例验收为准。
 

@@ -12,6 +12,7 @@ import { sameRecordRef, recordRefKey, highestSeverity } from '../../../features/
 import { describeEventRecord } from '../../../features/behavior/events.ts'
 import type { BehaviorModel, RuleRow, BindingRow, TriggerRow, EventGroup } from './drawerModel.ts'
 import { rowMatchesText } from './drawerModel.ts'
+import { isLegacyNode } from './events/eventList.ts'
 
 const props = defineProps<{
   model: BehaviorModel
@@ -63,7 +64,7 @@ function eventGroupMatch(group: EventGroup): boolean {
 }
 
 function eventSummary(entry: Parameters<typeof describeEventRecord>[0]): string {
-  return describeEventRecord(entry)
+  return isLegacyNode(entry) ? `旧格式（只读）· ${describeEventRecord(entry)}` : describeEventRecord(entry)
 }
 
 function severityClass(row: { severity: import('../../../core/doc/types.ts').Severity | null }): string {

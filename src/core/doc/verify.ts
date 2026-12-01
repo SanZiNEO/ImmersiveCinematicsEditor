@@ -466,14 +466,14 @@ async function main(): Promise<void> {
     check('03-02 九种值：nullable_float 接受 null', nullableDef !== undefined && checkValue(nullableDef, null).ok)
     const structDef = index.objectDef('ADJUST', 'rgb_curve')
     check('03-02 九种值：struct 接受嵌套对象', structDef !== undefined && checkValue(structDef, { points: [[0, 0]] }).ok)
-    const eventDef = index.objectDef('EVENT', 'event')
+    const eventDef = index.objectDef('EVENT', 'command')
     check(
-      '03-02 九种值：event_record 接受事件记录',
-      eventDef !== undefined && checkValue(eventDef, { command: 'say x', event_type: 'command' }).ok,
+      '03-02 九种值：EVENT command 接受字符串',
+      eventDef !== undefined && checkValue(eventDef, 'say x').ok,
     )
     check(
-      '03-02 九种值：event_record 拒绝未知成员',
-      eventDef !== undefined && !checkValue(eventDef, { command: 'say x', unknown: 1 }).ok,
+      '03-02 九种值：EVENT command 拒绝非字符串',
+      eventDef !== undefined && !checkValue(eventDef, 42).ok,
     )
   }
   {
@@ -681,11 +681,10 @@ async function main(): Promise<void> {
     const tracks = (out.timeline as JsonObject).tracks as JsonValue[]
     const eventTrack = tracks.find((track) => isJsonObject(track) && track.type === 'EVENT') as JsonObject
     const eventObjects = ((eventTrack.clips as JsonValue[])[0] as JsonObject).objects as JsonObject
-    const record = ((eventObjects.event as JsonObject).keyframes as JsonValue[])[0] as JsonObject
+    const record = ((eventObjects.command as JsonObject).keyframes as JsonValue[])[0] as JsonObject
     check(
-      '03-04 事件记录原样',
-      sameJson((record.value as JsonObject).command as JsonValue, 'say seven_tracks')
-      && sameJson((record.value as JsonObject).event_type as JsonValue, 'command'),
+      '03-04 事件命令记录原样',
+      sameJson(record.value as JsonValue, 'say seven_tracks'),
     )
     store.setTrackMuted('AUDIO', 2, true)
     const preview = serializeForPreview(doc, (_track, trackIndex) => store.isAudioMuted(trackIndex))

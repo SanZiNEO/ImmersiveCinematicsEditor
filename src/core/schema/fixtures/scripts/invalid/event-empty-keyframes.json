@@ -1,7 +1,7 @@
 {
   "name": "event-empty-keyframes",
-  "expect": ["mode=event 必须有 keyframes"],
-  "doc": "mode=event 的属性空 keyframes：EVENT 轨的 event 对象必须至少一帧事件记录，空数组被 ObjectParser 与 ObjectValidator 拒绝。",
+  "expect": ["mode=event 需要 value 或非空 keyframes"],
+  "doc": "EVENT 轨的 objects.command 是 STRING 事件模式：没有 value、keyframes 为空数组 → ObjectParser / 结构层报 L12（mode=event 需要 value 或非空 keyframes）。静态 value 单用是合法的（见 valid/behavior-events.json 第二条 EVENT 轨）。",
   "meta": {
     "id": "bad_event_empty",
     "name": "Bad Event Empty",
@@ -16,7 +16,7 @@
             "start_time": 0,
             "duration": 1,
             "objects": {
-              "event": {
+              "command": {
                 "keyframes": []
               }
             }

@@ -632,6 +632,10 @@ export class TimelineController {
 
   /** 开始拖动标记（只改局部时间；几何跟随片段，不拖动片段本身）。 */
   beginMarkerDrag(view: EventMarkerView, pointerId: number): void {
+    // 静态 value 记录没有关键帧，只有定位语义：保留点击 / 定位，不进入拖动会话。
+    if (view.static) {
+      return
+    }
     if (!view.attached) {
       this.notify('该片段不在主轴轨道上，不能拖动标记', 'warning')
       return
@@ -1440,19 +1444,14 @@ export class TimelineController {
     }
   }
 
-  /** 事件记录初值直接取 `event_type` 目录默认；目录不可用时使用安全回退。 */
+  /** 事件记录初值：EVENT 写新结构的空命令占位；MOD_EVENT 仍取 `event_type` 目录默认。 */
   private seedEventRecord(type: 'EVENT' | 'MOD_EVENT', objects: JsonObject): void {
-    const path = type === 'EVENT' ? 'event' : 'mod_event'
-    const eventType = defaultValueOf(
-      this.catalog,
-      type,
-      'event_type',
-      type === 'EVENT' ? 'command' : 'mod_event',
-    )
-    const body: JsonObject = type === 'EVENT'
-      ? { event_type: eventType }
-      : { event_type: eventType, data: {} }
-    objects[path] = { keyframes: [{ time: 0, value: body }] }
+    if (type === 'EVENT') {
+      objects.command = { keyframes: [{ time: 0, value: '' }] }
+      return
+    }
+    const eventType = defaultValueOf(this.catalog, type, 'event_type', 'mod_event')
+    objects.mod_event = { keyframes: [{ time: 0, value: { event_type: eventType, data: {} } }] }
   }
 
   private defaultObjectsFor(type: string): ReadonlyArray<readonly [string, JsonValue]> {

@@ -61,14 +61,11 @@
             "start_time": 0,
             "duration": 1,
             "objects": {
-              "event": {
+              "command": {
                 "keyframes": [
                   {
                     "time": 0,
-                    "value": {
-                      "command": "say seven_tracks",
-                      "event_type": "command"
-                    }
+                    "value": "say seven_tracks"
                   }
                 ]
               }

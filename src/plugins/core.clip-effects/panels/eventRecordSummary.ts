@@ -16,9 +16,14 @@ import {
 import type { RecordRef } from '../../../features/behavior/shared.ts'
 import { enumerateRawClips } from '../../core.timeline/eventMarkers.ts'
 
-/** 单个事件对象路径下的记录摘要与身份。 */
+/**
+ * 单个事件对象路径下的记录摘要与身份。
+ *
+ * 路径沿用读取模型：`command`（EVENT 新结构）、`mod_event`（扩展事件）、
+ * `event`（旧 EVENT 只读原文，不提供写回 / 拖动入口）。
+ */
 export interface EventSummaryEntry {
-  path: 'event' | 'mod_event'
+  path: EventRecordNode['objectPath']
   summaries: string[]
   refs: RecordRef[]
   times: number[]
@@ -66,7 +71,7 @@ export function summariesForClip(
     return { path: null, entries: [], nodes: [] }
   }
   const nodes = eventRecords(root).filter((node) => node.clipKey === path)
-  const byPath = new Map<'event' | 'mod_event', EventRecordNode[]>()
+  const byPath = new Map<EventRecordNode['objectPath'], EventRecordNode[]>()
   for (const node of nodes) {
     const bucket = byPath.get(node.objectPath) ?? []
     bucket.push(node)

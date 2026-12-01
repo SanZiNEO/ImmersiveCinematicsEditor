@@ -53,6 +53,7 @@ import {
 } from '../core/schema/catalog/behaviorRules.ts'
 import {
   EVENT_RECORD_KEYS,
+  LEGACY_EVENT_RECORD_KEYS,
   MOD_EVENT_RECORD_KEYS,
   MOD_EVENT_FORBIDDEN_KEYS,
   POSITION_KEYS,
@@ -212,12 +213,13 @@ function catalogGroup(): void {
   }
 
   // 事件记录字段表。
-  check('EVENT 记录键为 command / event_type / position / id', [...EVENT_RECORD_KEYS].join(',') === 'command,event_type,position,id', EVENT_RECORD_KEYS)
+  check('EVENT 新记录无成员键（记录值即命令字符串）', EVENT_RECORD_KEYS.length === 0, EVENT_RECORD_KEYS)
+  check('旧 EVENT 只读键表为 command / event_type / position / id', [...LEGACY_EVENT_RECORD_KEYS].join(',') === 'command,event_type,position,id', LEGACY_EVENT_RECORD_KEYS)
   check('MOD_EVENT 记录键为 event_type / data', [...MOD_EVENT_RECORD_KEYS].join(',') === 'event_type,data', MOD_EVENT_RECORD_KEYS)
   check('MOD_EVENT 禁止键 command / position / id', [...MOD_EVENT_FORBIDDEN_KEYS].join(',') === 'command,position,id', MOD_EVENT_FORBIDDEN_KEYS)
   check('recordAllowedKeys(EVENT) 与 EVENT 键表一致', [...recordAllowedKeys('EVENT')].join(',') === [...EVENT_RECORD_KEYS].join(','), recordAllowedKeys('EVENT'))
   check('recordAllowedKeys(MOD_EVENT) 与 MOD_EVENT 键表一致', [...recordAllowedKeys('MOD_EVENT')].join(',') === [...MOD_EVENT_RECORD_KEYS].join(','), recordAllowedKeys('MOD_EVENT'))
-  check('位置键 4 个（x/z/dx/dz）', POSITION_KEYS.length === 4, POSITION_KEYS)
+  check('旧 EVENT 位置键 4 个（x/z/dx/dz，只读展示）', POSITION_KEYS.length === 4, POSITION_KEYS)
   check('绝对位置键 x / z', [...POSITION_ABSOLUTE_KEYS].join(',') === 'x,z', POSITION_ABSOLUTE_KEYS)
   check('相对位置键 dx / dz', [...POSITION_RELATIVE_KEYS].join(',') === 'dx,dz', POSITION_RELATIVE_KEYS)
 
@@ -548,8 +550,8 @@ const INVALID_EXPECT: Record<string, FixtureExpect> = {
   'behavior-binding-schedule-fact-unknown': { code: 'L56', severity: 'block' },
   'behavior-event-over-duration': { code: 'L72', severity: 'warn' },
   'behavior-event-pingpong': { code: 'L85', severity: 'error' },
-  'behavior-event-position-mixed': { code: 'L76', severity: 'block' },
-  'behavior-event-type-illegal': { code: 'L74', severity: 'error' },
+  'behavior-event-position-mixed': { code: 'L34', severity: 'block' },
+  'behavior-event-type-illegal': { code: 'L75', severity: 'block' },
   'behavior-mod-event-data-array': { code: 'L82', severity: 'block' },
   'behavior-mod-event-record-id': { code: 'L80', severity: 'block' },
   'behavior-requirement-missing-script': { code: 'L44', severity: 'error' },
@@ -828,11 +830,11 @@ function markersGroup(): void {
 
   const eventRef = (clipKey: string, key: string) => ({ kind: 'event' as const, clipKey, trackType: 'EVENT' as const, key })
   const markers: EventMarker[] = [
-    { ref: eventRef(inlineClipKey, 'm1'), clipKey: inlineClipKey, trackType: 'EVENT', objectPath: 'event', localTime: 1, globalTime: 1, kind: 'command', label: 'm1', overDuration: false, placeholder: false },
-    { ref: eventRef(inlineClipKey, 'm1b'), clipKey: inlineClipKey, trackType: 'EVENT', objectPath: 'event', localTime: 1, globalTime: 1, kind: 'move', label: 'm1b', overDuration: false, placeholder: false },
-    { ref: eventRef(standaloneClipKey, 'm2'), clipKey: standaloneClipKey, trackType: 'EVENT', objectPath: 'event', localTime: 1, globalTime: 6, kind: 'command', label: 'm2', overDuration: false, placeholder: false },
-    { ref: eventRef('missing.clip', 'm3'), clipKey: 'missing.clip', trackType: 'EVENT', objectPath: 'event', localTime: 0.5, globalTime: 0.5, kind: 'placeholder', label: 'm3', overDuration: false, placeholder: true },
-    { ref: eventRef(inlineClipKey, 'm4'), clipKey: inlineClipKey, trackType: 'EVENT', objectPath: 'event', localTime: 5, globalTime: 5, kind: 'command', label: 'm4', overDuration: true, placeholder: false },
+    { ref: eventRef(inlineClipKey, 'm1'), clipKey: inlineClipKey, trackType: 'EVENT', objectPath: 'command', localTime: 1, globalTime: 1, kind: 'command', label: 'm1', static: false, overDuration: false, placeholder: false },
+    { ref: eventRef(inlineClipKey, 'm1b'), clipKey: inlineClipKey, trackType: 'EVENT', objectPath: 'command', localTime: 1, globalTime: 1, kind: 'move', label: 'm1b', static: false, overDuration: false, placeholder: false },
+    { ref: eventRef(standaloneClipKey, 'm2'), clipKey: standaloneClipKey, trackType: 'EVENT', objectPath: 'command', localTime: 1, globalTime: 6, kind: 'command', label: 'm2', static: false, overDuration: false, placeholder: false },
+    { ref: eventRef('missing.clip', 'm3'), clipKey: 'missing.clip', trackType: 'EVENT', objectPath: 'command', localTime: 0.5, globalTime: 0.5, kind: 'placeholder', label: 'm3', static: false, overDuration: false, placeholder: true },
+    { ref: eventRef(inlineClipKey, 'm4'), clipKey: inlineClipKey, trackType: 'EVENT', objectPath: 'command', localTime: 5, globalTime: 5, kind: 'command', label: 'm4', static: false, overDuration: true, placeholder: false },
   ]
 
   const views = resolveMarkers(markers, root, view, standaloneClips)
@@ -855,7 +857,7 @@ function markersGroup(): void {
   check('canPreview：无几何不可预览', canPreview(byKey.m3) === false)
 
   const zeroView = resolveMarkers([
-    { ref: eventRef(inlineClipKey, 'z'), clipKey: inlineClipKey, trackType: 'EVENT', objectPath: 'event', localTime: 0, globalTime: 0, kind: 'placeholder', label: 'z', overDuration: false, placeholder: true },
+    { ref: eventRef(inlineClipKey, 'z'), clipKey: inlineClipKey, trackType: 'EVENT', objectPath: 'command', localTime: 0, globalTime: 0, kind: 'placeholder', label: 'z', static: false, overDuration: false, placeholder: true },
   ], root, view, standaloneClips)[0]
   check('canPreview：局部时间 0 不可预览', canPreview(zeroView) === false)
 
@@ -990,7 +992,8 @@ function runSibling(rel: string): { ok: number; fail: number } {
 
 function regressionGroup(): void {
   const verifyCore = runSibling('src/core/doc/verify.ts')
-  check('verify.ts 基线 ok=198', verifyCore.ok === 198, verifyCore.ok)
+  // 不钉历史条数：其它轮次会新增断言；这里只要求脚本实际执行过且无失败。
+  check('verify.ts 回归通过（有断言且 fail=0）', verifyCore.ok > 0 && verifyCore.fail === 0, verifyCore)
   const verify05 = runSibling('src/workbench/verify-05.ts')
   check('verify-05 基线可复跑', verify05.fail === 0, verify05)
   const verify07 = runSibling('src/workbench/verify-07.ts')
