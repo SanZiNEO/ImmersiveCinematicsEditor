@@ -31,7 +31,6 @@ ImmersiveCinematics 的独立 WebUI 编辑器：在游戏外用图形界面编�
 | `electron/` | Electron 主进程与 preload |
 | `build/` | 打包图标 |
 | `electron-builder.yml` | Windows NSIS 打包配置 |
-| `FEATURE_CHECKLIST.md` | 功能清单 |
 | `docs/schema-development.md` | Schema 导出、生成、补充元数据与真实导出回归 |
 
 ## 开发
