@@ -84,14 +84,14 @@ async function main(): Promise<void> {
   const first = await io.newDocument()
   check('首次新建成功', first.ok, first)
   check('首次新建使用示例作者', (store.doc as ScriptDoc | null)?.meta.author === '山枝sanzi')
-  check('首次新建使用示例轨道', (((store.doc as ScriptDoc | null)?.timeline.tracks as JsonValue[] | undefined)?.length ?? 0) === 48)
+  check('首次新建使用示例轨道', (((store.doc as ScriptDoc | null)?.timeline.tracks as JsonValue[] | undefined)?.length ?? 0) === 44)
   check('首次新建为 dirty', store.dirty === true)
 
   setPendingNewTemplate(null)
   const second = await io.newDocument()
   check('后续新建成功', second.ok, second)
   check('后续新建回落空骨架', (store.doc as ScriptDoc | null)?.meta.author === '')
-  check('后续新建不再使用示例', (((store.doc as ScriptDoc | null)?.timeline.tracks as JsonValue[] | undefined)?.length ?? 0) !== 48)
+  check('后续新建不再使用示例', (((store.doc as ScriptDoc | null)?.timeline.tracks as JsonValue[] | undefined)?.length ?? 0) !== 44)
 }
 
 main()

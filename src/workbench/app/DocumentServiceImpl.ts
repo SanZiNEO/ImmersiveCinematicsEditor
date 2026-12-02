@@ -626,6 +626,22 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
     return result.ok ? { ok: true } : { ok: false, error: result.error ?? '打开失败' }
   }
 
+  /**
+   * 连接建立后重推当前文档并从 0 秒播放。
+   *
+   * 只在已有活动文档时生效；没有任何文档时不凭空创建。失败上抛给调用方决定提示。
+   */
+  async replayAndPlay(): Promise<void> {
+    if (!this.io.hasDocument()) {
+      return
+    }
+    const pushed = await this.io.push()
+    if (!pushed.ok) {
+      throw new Error(pushed.reason ?? '推送当前脚本失败')
+    }
+    await this.io.playFromZero()
+  }
+
   async newDoc(): Promise<OpenOutcome> {
     const result: OpenResult = await this.io.newDocument()
     this.emit()
@@ -687,11 +703,11 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
   }
 
   async revert(): Promise<OpenOutcome> {
-    const path = this.store.session.currentPath
-    if (path === null) {
+    const current = this.summary().path
+    if (current === null) {
       return { ok: false, error: '没有可重载的路径' }
     }
-    return this.open(path)
+    return this.open(current)
   }
 
   close(): void {

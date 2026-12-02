@@ -190,6 +190,32 @@ export interface WorkspacePort {
   scriptExists(path: string): Promise<boolean>
 }
 
+/** 旧版脚本扫描结果：原文交给渲染进程做纯转换，主进程只负责文件。 */
+export interface LegacyMigrationScan {
+  root: string
+  backupRoot: string
+  files: Array<{ path: string; text: string }>
+}
+
+/** 旧版脚本转换入参：text 已是转换后的 JSON。 */
+export interface LegacyMigrationConvertItem {
+  path: string
+  text: string
+}
+
+export interface LegacyMigrationConvertResult {
+  ok: boolean
+  converted: string[]
+  backupRoot: string
+  errors: Array<{ path: string; error: string }>
+}
+
+/** 旧版脚本转换端口（Electron 专用；浏览器宿主没有）。 */
+export interface LegacyMigrationPort {
+  scan(): Promise<LegacyMigrationScan>
+  convert(items: readonly LegacyMigrationConvertItem[]): Promise<LegacyMigrationConvertResult>
+}
+
 /** 应用信息端口：版本只来自主进程 `app.getVersion()`。 */
 export interface AppInfoPort {
   /** 应用版本：dev 读 `package.json`，打包后读构建时注入值。 */
@@ -222,6 +248,7 @@ export interface HostPort {
   readonly menu: MenuPort
   readonly storage: StoragePort
   readonly workspace: WorkspacePort
+  readonly legacy?: LegacyMigrationPort
 }
 
 /** preload 暴露的桥（`window.workbench`）；渲染进程只能看到这些字段。 */

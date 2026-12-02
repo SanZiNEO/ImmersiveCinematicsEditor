@@ -6,6 +6,7 @@ const os = require('os')
 const path = require('path')
 const { fileURLToPath } = require('url')
 const { createUpdater } = require('./updater.cjs')
+const { scanWorkspace: scanLegacyV3, convertFiles: convertLegacyV3Files } = require('./legacyV3Fs.cjs')
 
 const APP_TITLE = 'Immersive Cinematics Editor'
 
@@ -1707,6 +1708,17 @@ function registerIpcHandlers() {
   handleMain('workspace:list-scripts', async () => {
     const root = await requireWorkspaceRoot()
     return listScriptFiles(root)
+  })
+
+  // 旧版脚本转换：转换规则在渲染进程的纯模块里，主进程只做扫描/备份/写回。
+  handleMain('legacy:scan', async () => {
+    const root = await requireWorkspaceRoot()
+    return scanLegacyV3(root)
+  })
+
+  handleMain('legacy:convert', async (items) => {
+    const root = await requireWorkspaceRoot()
+    return convertLegacyV3Files(root, items)
   })
 
   handleMain('workspace:read-script', async (relativePath) => {

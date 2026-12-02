@@ -276,7 +276,8 @@ export class WorkbenchApp {
     // 桌面宿主可持续读取本机游戏启动时生成的令牌。
     const client = new WebUiClient({ token: readWebuiToken, autoDiscover: this.host.kind === 'electron' })
     this.client = client
-    this.transport = new WebUiTransport({ client })
+    const webUiTransport = new WebUiTransport({ client })
+    this.transport = webUiTransport
     this.resources = new ResourceServiceImpl({ client })
     // 脚本读写直接走工作区（`<gameDir>/immersive_cinematics/scripts`），不经模组：
     // 一次目录扫描 + mtime 增量，10 万脚本也不必等 N 次往返。
@@ -294,7 +295,12 @@ export class WorkbenchApp {
     const liveTransport: DocTransport & ValidationTransport = new WorkspaceDocTransport({
       workspace: this.host.workspace,
       files: this.host.files,
-      preview: this.transport,
+      preview: {
+        pushScript: (script) => webUiTransport.pushScript(script),
+        seek: (time) => webUiTransport.seek(time),
+        play: () => webUiTransport.playNow(),
+        validate: (doc) => webUiTransport.validate(doc),
+      },
     })
     this.docTransport = liveTransport
     this.documents = new DocumentServiceImpl({
@@ -560,6 +566,7 @@ export class WorkbenchApp {
       this.graph.invalidate('reconnect')
       if (connected) {
         void this.graph.refresh().catch(() => undefined)
+        void this.replayActiveDocument()
       }
       this.status.notify(connected ? '已连接游戏 WebUI' : '与游戏 WebUI 断开', connected ? 'info' : 'warning')
     })
@@ -577,6 +584,18 @@ export class WorkbenchApp {
         : 'manual'
       this.graph.invalidate(mapped, paths)
     })
+  }
+
+  /** 连接建立后重推并播放当前文档；单次连接只触发一次，失败如实提示。 */
+  private async replayActiveDocument(): Promise<void> {
+    try {
+      await this.documents.replayAndPlay()
+    } catch (error) {
+      this.status.notify(
+        `连接后自动播放失败: ${error instanceof Error ? error.message : String(error)}`,
+        'error',
+      )
+    }
   }
 
   /**

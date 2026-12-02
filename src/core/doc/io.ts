@@ -12,6 +12,8 @@
  * - `script.save` 没有服务端指纹 / mtime 检查，冲突检测由本模块在保存前用 `script.load` 对比内容 hash；
  * - `editor.pushScript` 的 ack 只表示「已发出」，`PreviewChannel` 会吞掉解析失败；
  *   预览是否真的更新以 `playback.state` / 预览帧为准（`markPreviewPushed` 可由外部在收到状态时调用）。
+ * - 打开 / 新建后从 0 秒自动播放：push 失败即中止，不把旧预览当成新文档；
+ *   seek 成功后才 play，play 失败如实返回错误。
  */
 import type { CatalogIndex } from '../schema/index.ts'
 import { sha256Hex } from '../schema/hash.ts'
@@ -36,6 +38,8 @@ export interface DocTransport {
   /** 可选：开发期示例模板；存在时首次新建优先使用它。 */
   newTemplate?(): Promise<JsonValue>
   seek(time: number): Promise<void>
+  /** 可选：开始播放。缺省时视为当前通道不支持自动播放。 */
+  play?(): Promise<void> | void
   /** 可选：文件是否存在（首次保存防覆盖用）。 */
   exists?(path: string): Promise<boolean>
 }
@@ -205,7 +209,7 @@ export class DocIo {
     return this.binding
   }
 
-  /** 打开：load → parseDoc → 绑定 → 指纹 → 推送 + seek(0)。 */
+  /** 打开：load → parseDoc → 绑定 → 指纹 → 推送 → seek(0) → play。 */
   async open(path: string): Promise<OpenResult> {
     let loaded: { path: string; doc: JsonValue }
     try {
@@ -229,11 +233,31 @@ export class DocIo {
     this.store.recomputeDerived()
     this.fingerprint = await fingerprintOf(this.transport, loaded.path, this.hash)
 
-    await this.push()
+    const pushed = await this.push()
+    if (!pushed.ok) {
+      return {
+        ok: false,
+        issues: [],
+        error: `脚本推送失败，未开始播放: ${pushed.reason ?? 'unknown'}`,
+      }
+    }
     try {
       await this.transport.seek(0)
-    } catch {
-      // seek 失败不阻断打开；预览位置由 UI 兜底。
+    } catch (error) {
+      return {
+        ok: false,
+        issues: [],
+        error: `定位到 0 秒失败，未开始播放: ${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
+    try {
+      await this.transport.play?.()
+    } catch (error) {
+      return {
+        ok: false,
+        issues: [],
+        error: `自动播放失败: ${error instanceof Error ? error.message : String(error)}`,
+      }
     }
 
     return { ok: true, issues: [...parsed.issues, ...this.store.derived.localIssues] }
@@ -283,11 +307,31 @@ export class DocIo {
     this.fingerprint = null
     this.store.recomputeDerived()
 
-    await this.push()
+    const pushed = await this.push()
+    if (!pushed.ok) {
+      return {
+        ok: false,
+        issues: this.store.derived.localIssues,
+        error: `脚本推送失败，未开始播放: ${pushed.reason ?? 'unknown'}`,
+      }
+    }
     try {
       await this.transport.seek(0)
-    } catch {
-      // 同上。
+    } catch (error) {
+      return {
+        ok: false,
+        issues: this.store.derived.localIssues,
+        error: `定位到 0 秒失败，未开始播放: ${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
+    try {
+      await this.transport.play?.()
+    } catch (error) {
+      return {
+        ok: false,
+        issues: this.store.derived.localIssues,
+        error: `自动播放失败: ${error instanceof Error ? error.message : String(error)}`,
+      }
     }
     return { ok: true, issues: this.store.derived.localIssues }
   }
@@ -384,6 +428,17 @@ export class DocIo {
       this.store.markPreviewStale()
       return { ok: false, reason: error instanceof Error ? error.message : String(error) }
     }
+  }
+
+  /** 当前是否有活动文档（连接重放判定用）。 */
+  hasDocument(): boolean {
+    return this.store.doc !== null && this.store.session.currentPath !== null
+  }
+
+  /** 从 0 秒开始播放当前已推送文档；seek 失败或播放失败都上抛。 */
+  async playFromZero(): Promise<void> {
+    await this.transport.seek(0)
+    await this.transport.play?.()
   }
 
   /** 释放订阅与定时器。 */

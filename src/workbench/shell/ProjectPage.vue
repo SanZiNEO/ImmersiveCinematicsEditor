@@ -6,12 +6,15 @@
  * 面板；这里不扫描磁盘、不造项目统计。
  */
 import DockSurface from '../dock/DockSurface.vue'
+import LegacyMigrationPanel from '../../plugins/core.legacy-migration/LegacyMigrationPanel.vue'
+import { ref } from 'vue'
 import type { ShellActionsPort } from '../api/actions.ts'
 import { SHELL_ACTIONS_SERVICE } from '../api/tokens.ts'
 import { useI18n, useServices } from './useWorkbench.ts'
 
 const services = useServices()
 const i18n = useI18n()
+const legacyOpen = ref(false)
 
 function actions(): ShellActionsPort {
   return services.require(SHELL_ACTIONS_SERVICE)
@@ -31,9 +34,13 @@ function actions(): ShellActionsPort {
         <button type="button" class="ghost" @click="actions().openFolder()">
           {{ i18n.t('project.openFolder') }}
         </button>
+        <button type="button" class="ghost" @click="legacyOpen = true">
+          {{ i18n.t('project.legacyMigration') }}
+        </button>
       </div>
     </header>
     <DockSurface page-id="project" />
+    <LegacyMigrationPanel v-if="legacyOpen" @close="legacyOpen = false" />
   </section>
 </template>
 

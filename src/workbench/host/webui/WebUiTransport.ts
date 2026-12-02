@@ -138,6 +138,11 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
     })
   }
 
+  /** 可等待的播放请求：用于打开 / 新建后自动播放，失败必须上抛。 */
+  async playNow(): Promise<void> {
+    await this.client.request<unknown>(WEBUI_MESSAGE.editorPlay, {})
+  }
+
   pause(): void {
     this.client.send(WEBUI_MESSAGE.editorPause, {})
   }

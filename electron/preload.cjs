@@ -89,6 +89,12 @@ const workbench = {
     scriptExists: (path) => ipcRenderer.invoke('workspace:script-exists', path),
   },
 
+  // 旧版脚本扫描 / 转换：只处理当前工作区 scripts/，备份由主进程负责。
+  legacy: {
+    scan: () => ipcRenderer.invoke('legacy:scan'),
+    convert: (items) => ipcRenderer.invoke('legacy:convert', items),
+  },
+
   // 应用信息：版本只来自主进程 app.getVersion()（dev 读 package.json，打包后读注入值）。
   app: {
     version: () => ipcRenderer.invoke('app:version'),

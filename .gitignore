@@ -5,7 +5,8 @@ release/
 /.gradle
 /.idea
 /common
-/example
+/example/*
+!/example/demo.json
 /fabric
 /forge
 /build

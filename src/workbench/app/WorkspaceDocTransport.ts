@@ -18,6 +18,7 @@ import type { FileDialogPort, WorkspacePort } from '../api/host.ts'
 export interface WorkspacePreviewBridge {
   pushScript(script: string): Promise<{ ok: boolean; reason?: string }>
   seek(time: number): Promise<void>
+  play?(): Promise<void>
   validate(doc: JsonObject): Promise<ServerValidateResult>
   /** 游戏通道是否可用；缺省视为不可用。 */
   connected?(): boolean
@@ -146,6 +147,13 @@ export class WorkspaceDocTransport implements DocTransport, ValidationTransport 
       return
     }
     await this.preview.seek(time)
+  }
+
+  async play(): Promise<void> {
+    if (this.preview === null || this.preview.play === undefined) {
+      return
+    }
+    await this.preview.play()
   }
 
   /** `untitled-1.json`、`untitled-2.json`…（跳过已存在的文件）。 */
