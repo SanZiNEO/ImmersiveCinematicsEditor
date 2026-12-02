@@ -31,6 +31,7 @@ import PreferencesJsonDialog from './PreferencesJsonDialog.vue'
 import ShowPanelDialog from './ShowPanelDialog.vue'
 import type { ShellActionsPort } from '../api/actions.ts'
 import { SHELL_ACTIONS_SERVICE } from '../api/tokens.ts'
+import type { JsonValue } from '../../core/doc/types.ts'
 import { shouldOpenOnboarding } from '../preferences/onboarding.ts'
 import { registerShellFocusRegions } from './focusRegions.ts'
 import {
@@ -47,6 +48,16 @@ provide(PREVIEW_RENDER_STATUS_KEY, shallowRef<PreviewRenderStatus | null>(null))
 
 const pageId = useCurrentPageId()
 let unregisterFocus: (() => void) | null = null
+
+const DEMO_TEMPLATE_URL = new URL('../../../example/demo.json', import.meta.url).href
+
+async function loadDemoTemplate(): Promise<JsonValue> {
+  const response = await fetch(DEMO_TEMPLATE_URL)
+  if (!response.ok) {
+    throw new Error(`示例脚本读取失败（HTTP ${response.status}）`)
+  }
+  return JSON.parse(await response.text()) as JsonValue
+}
 
 const paletteOpen = ref(false)
 const showPanelOpen = ref(false)
@@ -136,6 +147,7 @@ onMounted(() => {
   actions().setPreferencesJsonHandler?.(() => {
     preferencesJsonOpen.value = true
   })
+  actions().setNewTemplateHandler?.(loadDemoTemplate)
 
   bindShellCommandDeps({
     notify: (message, severity) => actions().notify(message, severity),
@@ -202,6 +214,7 @@ onBeforeUnmount(() => {
   actions().setSettingsHandler?.(null)
   actions().setOnboardingHandler?.(null)
   actions().setPreferencesJsonHandler?.(null)
+  actions().setNewTemplateHandler?.(null)
   window.removeEventListener('keydown', onKeydown)
   unregisterFocus?.()
   unregisterFocus = null

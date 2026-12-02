@@ -7,6 +7,8 @@
 import type { I18nApi, StatusApi } from '../api/context.ts'
 import type { DocumentService } from '../api/documents.ts'
 import type { FileDialogPort, HostPort } from '../api/host.ts'
+import { setPendingNewTemplate } from '../../core/doc/io.ts'
+import type { JsonValue } from '../../core/doc/types.ts'
 import type { PageRouter } from '../api/registries.ts'
 import type { PreferencesApi, RecentProject } from '../api/preferences.ts'
 import { runUnsavedGuard } from './unsavedGuard.ts'
@@ -20,8 +22,8 @@ export interface ShellActionsDeps {
   preferences: PreferencesApi
   status: StatusApi
   i18n: I18nApi
-  /** 工作区根变更后重扫（脚本页刷新）。 */
-  onWorkspaceChanged?: () => void
+  /** 工作区根变更后重扫（脚本页刷新）；完成后才提示工作区已就绪。 */
+  onWorkspaceChanged?: () => void | Promise<void>
 }
 
 /** 记录最近项目（最多 20，去重，倒序）。 */
@@ -48,6 +50,8 @@ export class ShellActions {
   private settingsHandler: ((sectionId?: string) => void) | null = null
   private onboardingHandler: (() => void) | null = null
   private preferencesJsonHandler: (() => void) | null = null
+  private newTemplateHandler: (() => Promise<JsonValue> | JsonValue) | null = null
+  private newTemplateConsumed = false
 
   constructor(deps: ShellActionsDeps) {
     this.deps = deps
@@ -55,10 +59,27 @@ export class ShellActions {
 
   /** 新建文档并进入文档页。 */
   async newDocument(): Promise<void> {
+    let template: JsonValue | null = null
+    if (!this.newTemplateConsumed && this.newTemplateHandler !== null) {
+      try {
+        template = await this.newTemplateHandler()
+      } catch (error) {
+        this.deps.status.notify(
+          `${this.deps.i18n.t('project.newFailed')}: ${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        )
+        return
+      }
+    }
+    setPendingNewTemplate(template)
     const result = await this.deps.documents.newDoc()
+    setPendingNewTemplate(null)
     if (!result.ok) {
       this.deps.status.notify(result.error ?? this.deps.i18n.t('project.newFailed'), 'error')
       return
+    }
+    if (template !== null) {
+      this.newTemplateConsumed = true
     }
     this.deps.router.navigate('document', { docId: this.deps.documents.summary().docId ?? '' })
   }
@@ -97,8 +118,8 @@ export class ShellActions {
     recordRecent(this.deps.preferences, { path, name: baseName(path), kind: 'folder' })
     try {
       const root = await this.deps.host.workspace.setRoot(path)
+      await this.deps.onWorkspaceChanged?.()
       this.deps.status.notify(this.deps.i18n.t('project.workspaceSet', { path: root }))
-      this.deps.onWorkspaceChanged?.()
     } catch (error) {
       this.deps.status.notify(
         this.deps.i18n.t('project.workspaceFailed', { reason: error instanceof Error ? error.message : String(error) }),
@@ -198,6 +219,10 @@ export class ShellActions {
 
   setPreferencesJsonHandler(handler: (() => void) | null): void {
     this.preferencesJsonHandler = handler
+  }
+
+  setNewTemplateHandler(handler: (() => Promise<JsonValue> | JsonValue) | null): void {
+    this.newTemplateHandler = handler
   }
 
   /** 提示。 */

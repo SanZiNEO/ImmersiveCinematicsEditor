@@ -128,6 +128,35 @@ class MemorySource implements ScriptSource {
   }
 }
 
+/** 可暂停文件读取的来源：用来复现「扫描期间切换工作区」的竞态。 */
+class GatedSource extends MemorySource {
+  private releaseLoads: () => void = () => undefined
+  private readonly loadGate: Promise<void>
+  private resolveLoadStarted: (() => void) | null = null
+  readonly loadStarted: Promise<void>
+
+  constructor(initial: Record<string, JsonObject>) {
+    super(initial)
+    this.loadGate = new Promise((resolve) => {
+      this.releaseLoads = resolve
+    })
+    this.loadStarted = new Promise((resolve) => {
+      this.resolveLoadStarted = resolve
+    })
+  }
+
+  openGate(): void {
+    this.releaseLoads()
+  }
+
+  override async load(path: string): Promise<JsonValue> {
+    this.resolveLoadStarted?.()
+    this.resolveLoadStarted = null
+    await this.loadGate
+    return super.load(path)
+  }
+}
+
 class MemoryDocTransport implements DocTransport, ValidationTransport {
   private readonly source: MemorySource
 
@@ -225,6 +254,22 @@ async function main(): Promise<void> {
   const unchanged = await graph.snapshot(1)
   check('图服务：sinceVersion=当前返回 unchanged', unchanged.unchanged === true && unchanged.nodes.length === 0, unchanged)
   check('图服务：脚本摘要不含轨道对象/关键帧', !JSON.stringify(snapshot).includes('keyframes'))
+
+  // ── 工作区切换：进行中的旧扫描不得提交 ─────────────────
+  const gatedSource = new GatedSource(graphFixture())
+  const gatedGraph = new ScriptGraphService({ source: gatedSource, catalog })
+  const firstScan = gatedGraph.refresh()
+  await gatedSource.loadStarted
+  gatedSource.files.clear()
+  gatedSource.files.set('n.json', script('N'))
+  gatedGraph.invalidate('workspace')
+  const secondScan = gatedGraph.refresh()
+  gatedSource.openGate()
+  const [firstData, secondData] = await Promise.all([firstScan, secondScan])
+  check('图服务：切换工作区后旧扫描不覆盖新结果', gatedGraph.current()?.nodes.length === 1
+    && gatedGraph.current()?.nodes[0]?.path === 'n.json', gatedGraph.current()?.nodes.map((node) => node.path))
+  check('图服务：并发 refresh 共享同一轮重扫', firstData === secondData
+    && firstData.version === gatedGraph.version(), [firstData.version, gatedGraph.version()])
 
   const nodeA = snapshot.nodes.find((node) => node.path === 'a.json')
   const triggerA = nodeA?.triggers[0]

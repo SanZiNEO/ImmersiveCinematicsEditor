@@ -133,50 +133,65 @@ export class ScriptGraphService implements GraphServicePort {
       clearTimeout(this.timer)
       this.timer = undefined
     }
-    this.inflight = this.runRefresh()
+    const run = this.runRefresh()
+    this.inflight = run
     try {
-      return await this.inflight
+      return await run
     } finally {
-      this.inflight = null
+      if (this.inflight === run) {
+        this.inflight = null
+      }
     }
   }
 
   private async runRefresh(): Promise<GraphData> {
-    const start = this.clock()
-    try {
-      const paths = await this.source.list()
-      const normalized = [...new Set(paths
-        .map((path) => normalizeScriptPath(path))
-        .filter((path): path is string => path !== null))]
-        .sort((left, right) => left.localeCompare(right))
+    for (;;) {
+      const start = this.clock()
+      // 扫描期间来源可能已失效（切换工作区、目录重建）：以开始时的版本为准，
+      // 结束后版本变了就丢弃这一批，按新状态重扫，避免旧结果覆盖新结果。
+      const baseVersion = this.versionNumber
+      try {
+        const paths = await this.source.list()
+        const normalized = [...new Set(paths
+          .map((path) => normalizeScriptPath(path))
+          .filter((path): path is string => path !== null))]
+          .sort((left, right) => left.localeCompare(right))
 
-      // 有界并发：文件读取是 I/O，串行会随脚本数线性变慢
-      // （10 万脚本 × 单次往返 ≈ 分钟级）。并发 16 足够打满磁盘而不会压垮事件循环。
-      const files = await mapWithConcurrency(normalized, SCAN_CONCURRENCY, async (path) => {
-        try {
-          return { path, doc: await this.source.load(path) } as GraphScriptFile
-        } catch (error) {
-          return {
-            path,
-            error: error instanceof Error ? error.message : String(error),
-          } as GraphScriptFile
+        // 有界并发：文件读取是 I/O，串行会随脚本数线性变慢
+        // （10 万脚本 × 单次往返 ≈ 分钟级）。并发 16 足够打满磁盘而不会压垮事件循环。
+        const files = await mapWithConcurrency(normalized, SCAN_CONCURRENCY, async (path) => {
+          try {
+            return { path, doc: await this.source.load(path) } as GraphScriptFile
+          } catch (error) {
+            return {
+              path,
+              error: error instanceof Error ? error.message : String(error),
+            } as GraphScriptFile
+          }
+        })
+
+        if (baseVersion !== this.versionNumber) {
+          continue
         }
-      })
 
-      this.versionNumber += 1
-      const data = buildGraph(files, {
-        version: this.versionNumber,
-        metaKeys: this.keys,
-        scanMillis: Math.max(0, this.clock() - start),
-      })
-      this.data = data
-      this.staleFlag = false
-      this.error = null
-      return data
-    } catch (error) {
-      this.staleFlag = true
-      this.error = error instanceof Error ? error.message : String(error)
-      throw error instanceof Error ? error : new Error(this.error)
+        const data = buildGraph(files, {
+          version: baseVersion + 1,
+          metaKeys: this.keys,
+          scanMillis: Math.max(0, this.clock() - start),
+        })
+        this.versionNumber = data.version
+        this.data = data
+        this.staleFlag = false
+        this.error = null
+        return data
+      } catch (error) {
+        if (baseVersion !== this.versionNumber) {
+          continue
+        }
+        this.staleFlag = true
+        this.error = error instanceof Error ? error.message : String(error)
+        throw error instanceof Error ? error : new Error(this.error)
+      }
     }
   }
 

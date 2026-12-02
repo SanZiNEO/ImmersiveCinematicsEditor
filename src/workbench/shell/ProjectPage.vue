@@ -5,26 +5,13 @@
  * 05 收敛了 04 的启动器主体：最近项目/打开入口保留在页面顶条，主体交给 `script.graph`
  * 面板；这里不扫描磁盘、不造项目统计。
  */
-import { ref } from 'vue'
 import DockSurface from '../dock/DockSurface.vue'
-import SchemaPage from './SchemaPage.vue'
 import type { ShellActionsPort } from '../api/actions.ts'
 import { SHELL_ACTIONS_SERVICE } from '../api/tokens.ts'
 import { useI18n, useServices } from './useWorkbench.ts'
 
 const services = useServices()
 const i18n = useI18n()
-
-/** Schema 对账在工作区内切换；首次进入才挂载，之后用 `v-show` 保留上一次结果。 */
-const schemaMounted = ref(false)
-const schemaOpen = ref(false)
-
-function toggleSchema(): void {
-  if (!schemaMounted.value) {
-    schemaMounted.value = true
-  }
-  schemaOpen.value = !schemaOpen.value
-}
 
 function actions(): ShellActionsPort {
   return services.require(SHELL_ACTIONS_SERVICE)
@@ -45,19 +32,8 @@ function actions(): ShellActionsPort {
           {{ i18n.t('project.openFolder') }}
         </button>
       </div>
-      <button
-        type="button"
-        class="ghost schema-entry"
-        :aria-pressed="schemaOpen"
-        @click="toggleSchema"
-      >
-        {{ i18n.t('nav.schema') }}
-      </button>
     </header>
-    <DockSurface v-show="!schemaOpen" page-id="project" />
-    <template v-if="schemaMounted">
-      <SchemaPage v-show="schemaOpen" />
-    </template>
+    <DockSurface page-id="project" />
   </section>
 </template>
 
@@ -81,7 +57,6 @@ function actions(): ShellActionsPort {
   background: var(--bg-panel);
 }
 .project-actions { display: flex; align-items: center; gap: 8px; }
-.schema-entry { margin-left: auto; }
 .primary, .ghost {
   border-radius: 4px;
   font-size: 12px;

@@ -134,6 +134,8 @@ export function invalidationLabel(kind: string | null): string {
       return '前置关系已变化'
     case 'reconnect':
       return '连接已恢复'
+    case 'workspace':
+      return '工作区已切换'
     case 'manual':
       return '脚本来源已变化'
     default:

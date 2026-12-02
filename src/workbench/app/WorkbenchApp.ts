@@ -293,6 +293,7 @@ export class WorkbenchApp {
     // 文档 IO：文件走工作区，播放/预览走模组（游戏没运行就只读写文件）。
     const liveTransport: DocTransport & ValidationTransport = new WorkspaceDocTransport({
       workspace: this.host.workspace,
+      files: this.host.files,
       preview: this.transport,
     })
     this.docTransport = liveTransport
@@ -339,12 +340,14 @@ export class WorkbenchApp {
       preferences: this.preferences,
       status: this.status,
       i18n: this.i18n,
-      onWorkspaceChanged: () => {
-        // 换工作区后：清缓存、重新探测、重扫整图（新目录是另一批脚本）。
+      onWorkspaceChanged: async () => {
+        // 换工作区后：清缓存、重新探测、通知图控制器失效，再主动重扫整图。
+        // 先探活再失效：控制器拿到的事件里 connected 已是新工作区的状态。
         scriptSource.clear()
-        void scriptSource.probe()
-        this.graphLayout.resetLayout().catch(() => undefined)
-        void this.graph.refresh().catch(() => undefined)
+        await scriptSource.probe()
+        await this.graphLayout.resetLayout().catch(() => undefined)
+        this.graph.invalidate('workspace')
+        await this.graph.refresh()
       },
     })
     this.pluginHost = new PluginHostImpl({

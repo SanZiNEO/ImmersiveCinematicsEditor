@@ -10,6 +10,7 @@ publish:
   repo: ImmersiveCinematicsEditor
 files:
   - dist/**/*
+  - example/demo.json
   - electron/**/*
   - package.json
 asar: true

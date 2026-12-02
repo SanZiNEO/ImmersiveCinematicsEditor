@@ -1010,7 +1010,7 @@ onBeforeUnmount(() => {
 
       <div v-else-if="state.phase === 'empty'" class="graph-overlay graph-overlay--center" data-graph-overlay="true">
         <p class="overlay-title">scripts 下还没有脚本</p>
-        <p class="overlay-text">新建第一个脚本，或打开已有的脚本文件；这里不显示假节点。</p>
+        <p class="overlay-text">新建第一个脚本，或打开已有的脚本文件。</p>
         <div class="overlay-actions">
           <button type="button" class="overlay-button overlay-button--primary" :disabled="!state.connected" @click="newScript">
             新建脚本

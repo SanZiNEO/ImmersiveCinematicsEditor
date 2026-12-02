@@ -11,7 +11,15 @@ import type { GraphLayoutFile } from '../../core/graph/layoutFile.ts'
 import type { GraphViewState } from '../../core/graph/layout.ts'
 
 /** 失效类型（05-08）。 */
-export type GraphInvalidationKind = 'save' | 'delete' | 'new' | 'refactor' | 'requires' | 'manual' | 'reconnect'
+export type GraphInvalidationKind =
+  | 'save'
+  | 'delete'
+  | 'new'
+  | 'refactor'
+  | 'requires'
+  | 'manual'
+  | 'reconnect'
+  | 'workspace'
 
 /** 失效广播。 */
 export interface GraphInvalidation {

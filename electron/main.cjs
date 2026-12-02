@@ -266,6 +266,24 @@ const WORKSPACE_DIR_NAME = 'immersive_cinematics'
 const WORKSPACE_SCRIPTS_DIR = 'scripts'
 const WORKSPACE_MARKER_FILE = 'workspace.json'
 
+/**
+ * 归一化用户选择的工作区路径。
+ *
+ * 用户可能选游戏目录、`immersive_cinematics` 本身，或它的 `scripts` 子目录；
+ * 最后一种必须折回 `immersive_cinematics`，否则会把 `scripts/scripts` 当成
+ * 真正的脚本目录，扫描结果永远是空图。
+ */
+function normalizeWorkspaceRootPath(target) {
+  const resolved = path.resolve(target)
+  if (path.basename(resolved).toLowerCase() === WORKSPACE_SCRIPTS_DIR) {
+    const parent = path.dirname(resolved)
+    if (path.basename(parent).toLowerCase() === WORKSPACE_DIR_NAME) {
+      return parent
+    }
+  }
+  return resolved
+}
+
 /** 工作区根：用户显式设置过的优先，其次猜游戏目录旁的默认位置。 */
 function workspaceRootFile() {
   return path.join(userDataDir(), WORKSPACE_MARKER_FILE)
@@ -275,12 +293,12 @@ function workspaceRootFile() {
 async function readWorkspaceRoot() {
   const override = process.env.IC_EDITOR_WORKSPACE
   if (typeof override === 'string' && override.trim() !== '') {
-    return override.trim()
+    return normalizeWorkspaceRootPath(override.trim())
   }
   try {
     const raw = JSON.parse(await fsp.readFile(workspaceRootFile(), 'utf8'))
     const root = typeof raw?.root === 'string' ? raw.root.trim() : ''
-    return root === '' ? null : root
+    return root === '' ? null : normalizeWorkspaceRootPath(root)
   } catch {
     return null
   }
@@ -1675,11 +1693,12 @@ function registerIpcHandlers() {
       throw new Error('工作区: 必须是绝对路径')
     }
     // 接受两种选择：`immersive_cinematics` 本身，或它所在的那一层目录。
-    const direct = target
-    const nested = path.join(target, WORKSPACE_DIR_NAME)
-    const root = await storageEntryExists(scriptsDirOf(direct)) ? direct
-      : await storageEntryExists(scriptsDirOf(nested)) ? nested
-        : direct
+    const direct = normalizeWorkspaceRootPath(target)
+    const nested = path.join(direct, WORKSPACE_DIR_NAME)
+    const root = path.basename(direct).toLowerCase() === WORKSPACE_DIR_NAME
+      ? direct
+      : await storageEntryExists(scriptsDirOf(direct)) ? direct
+        : nested
     await fsp.mkdir(scriptsDirOf(root), { recursive: true })
     await writeJsonAtomicAsync(workspaceRootFile(), { root })
     return root

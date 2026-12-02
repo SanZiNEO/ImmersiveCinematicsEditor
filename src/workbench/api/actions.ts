@@ -4,6 +4,7 @@
  * 新建、打开、保存守卫、切页只有一份实现；插件不重复实现 `UnsavedGuard`。
  */
 import type { RecentProject } from './preferences.ts'
+import type { JsonValue } from '../../core/doc/types.ts'
 
 /** 守卫结果：`proceed` 才允许继续。 */
 export type GuardResult = 'proceed' | 'cancel' | 'failed'
@@ -35,5 +36,7 @@ export interface ShellActionsPort {
   openPreferencesJson(): void
   /** 外壳注册 JSON 查看器。 */
   setPreferencesJsonHandler?(handler: (() => void) | null): void
+  /** 外壳注册首次新建使用的示例模板；返回的 JSON 不硬编码在代码里。 */
+  setNewTemplateHandler?(handler: (() => Promise<JsonValue> | JsonValue) | null): void
   notify(message: string, severity?: 'info' | 'warning' | 'error'): void
 }

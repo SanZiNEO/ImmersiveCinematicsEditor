@@ -33,6 +33,8 @@ export interface DocTransport {
   validate(doc: JsonObject): Promise<{ ok: boolean; issues: string[] }>
   pushScript(script: string): Promise<{ ok: boolean; reason?: string }>
   newScript(): Promise<{ path: string; doc: JsonValue }>
+  /** 可选：开发期示例模板；存在时首次新建优先使用它。 */
+  newTemplate?(): Promise<JsonValue>
   seek(time: number): Promise<void>
   /** 可选：文件是否存在（首次保存防覆盖用）。 */
   exists?(path: string): Promise<boolean>
@@ -55,6 +57,24 @@ export interface OpenResult {
   ok: boolean
   issues: DocIssue[]
   error?: string
+}
+
+/**
+ * 一次性新建模板。
+ *
+ * 外壳在首次新建前注入示例，`DocIo` 在本次新建中消费并清空；
+ * 失败/取消不会留下模板，下一次由外壳重新决定是否注入。
+ */
+let pendingNewTemplate: JsonValue | null = null
+
+export function setPendingNewTemplate(template: JsonValue | null): void {
+  pendingNewTemplate = template === null ? null : cloneJson(template)
+}
+
+function takePendingNewTemplate(): JsonValue | null {
+  const template = pendingNewTemplate
+  pendingNewTemplate = null
+  return template
 }
 
 /** 保存结果。 */
@@ -231,12 +251,26 @@ export class DocIo {
         error: `script.new 失败: ${error instanceof Error ? error.message : String(error)}`,
       }
     }
-    const skeleton = buildNewDoc(this.catalog)
-    const merged: JsonObject = {
-      ...cloneJson(created.doc as JsonObject),
-      meta: skeleton.meta,
-      timeline: skeleton.timeline,
+    let template: JsonValue | null
+    try {
+      template = this.transport.newTemplate !== undefined
+        ? await this.transport.newTemplate()
+        : takePendingNewTemplate()
+    } catch (error) {
+      return {
+        ok: false,
+        issues: [],
+        error: `示例脚本加载失败: ${error instanceof Error ? error.message : String(error)}`,
+      }
     }
+    const skeleton = buildNewDoc(this.catalog)
+    const merged: JsonObject = template !== null
+      ? cloneJson(template as JsonObject)
+      : {
+          ...cloneJson(created.doc as JsonObject),
+          meta: skeleton.meta,
+          timeline: skeleton.timeline,
+        }
     const parsed = parseDoc(merged, { metaKeys: this.metaKeys })
     if (!parsed.ok) {
       return { ok: false, issues: parsed.issues, error: '新建骨架无法解析（02 目录默认值异常）' }

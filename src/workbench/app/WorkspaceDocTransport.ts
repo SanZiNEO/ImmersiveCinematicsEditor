@@ -12,7 +12,7 @@
 import type { DocTransport } from '../../core/doc/io.ts'
 import type { JsonObject, JsonValue } from '../../core/doc/types.ts'
 import type { ServerValidateResult, ValidationTransport } from '../../core/doc/validate.ts'
-import type { WorkspacePort } from '../api/host.ts'
+import type { FileDialogPort, WorkspacePort } from '../api/host.ts'
 
 /** 预览/播放侧能力（游戏通道）；缺省时按「游戏未运行」处理。 */
 export interface WorkspacePreviewBridge {
@@ -25,6 +25,8 @@ export interface WorkspacePreviewBridge {
 
 export interface WorkspaceDocTransportOptions {
   workspace: WorkspacePort
+  /** 已由主进程授权的文件读取通道；工作区外的脚本走这里。 */
+  files?: Pick<FileDialogPort, 'readText'>
   /** 预览通道；`null` = 纯离线（只看文件，不推预览）。 */
   preview?: WorkspacePreviewBridge | null
 }
@@ -32,12 +34,21 @@ export interface WorkspaceDocTransportOptions {
 /** 未连游戏时的固定原因（不伪造成功）。 */
 const NO_PREVIEW = '游戏未运行：脚本已保存到工作区，但无法推送预览'
 
+/** 绝对路径（Windows 盘符 / UNC / POSIX），用于区分工作区相对路径。 */
+function isAbsoluteScriptPath(path: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(path)
+    || path.startsWith('\\\\')
+    || path.startsWith('/')
+}
+
 export class WorkspaceDocTransport implements DocTransport, ValidationTransport {
   private readonly workspace: WorkspacePort
+  private readonly files: Pick<FileDialogPort, 'readText'> | null
   private readonly preview: WorkspacePreviewBridge | null
 
   constructor(options: WorkspaceDocTransportOptions) {
     this.workspace = options.workspace
+    this.files = options.files ?? null
     this.preview = options.preview ?? null
   }
 
@@ -52,13 +63,10 @@ export class WorkspaceDocTransport implements DocTransport, ValidationTransport 
   }
 
   async load(path: string): Promise<{ path: string; doc: JsonValue }> {
-    const read = await this.workspace.readScript(path)
-    if (read === null) {
-      throw new Error(`脚本不存在：${path}`)
-    }
+    const text = await this.readText(path)
     let doc: JsonValue
     try {
-      doc = JSON.parse(read.text) as JsonValue
+      doc = JSON.parse(text) as JsonValue
     } catch (error) {
       throw new Error(`脚本 JSON 解析失败：${error instanceof Error ? error.message : String(error)}`)
     }
@@ -67,11 +75,7 @@ export class WorkspaceDocTransport implements DocTransport, ValidationTransport 
 
   /** 读原文（冲突指纹用）：直接给文件字节，不经 JSON 往返。 */
   async loadRaw(path: string): Promise<string> {
-    const read = await this.workspace.readScript(path)
-    if (read === null) {
-      throw new Error(`脚本不存在：${path}`)
-    }
-    return read.text
+    return this.readText(path)
   }
 
   async save(path: string, doc: JsonObject): Promise<{ path: string }> {
@@ -80,7 +84,34 @@ export class WorkspaceDocTransport implements DocTransport, ValidationTransport 
   }
 
   async exists(path: string): Promise<boolean> {
+    if (isAbsoluteScriptPath(path)) {
+      if (this.files === null) return false
+      try {
+        return await this.files.readText(path) !== null
+      } catch {
+        return false
+      }
+    }
     return this.workspace.scriptExists(path)
+  }
+
+  /** 工作区相对路径仍受 scripts/ 防护；绝对路径只走对话框授权读取。 */
+  private async readText(path: string): Promise<string> {
+    if (!isAbsoluteScriptPath(path)) {
+      const read = await this.workspace.readScript(path)
+      if (read === null) {
+        throw new Error(`脚本不存在：${path}`)
+      }
+      return read.text
+    }
+    if (this.files === null) {
+      throw new Error(`无法读取外部脚本：${path}（未提供读取通道）`)
+    }
+    const text = await this.files.readText(path)
+    if (text === null) {
+      throw new Error(`无法读取外部脚本：${path}`)
+    }
+    return text
   }
 
   /** 新建：在工作区挑唯一文件名（不覆盖已有文件）。 */
