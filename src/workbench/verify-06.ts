@@ -23,6 +23,14 @@ import { HoverIntent } from './shared/hoverIntent.ts'
 import type { HoverTimerHandle } from './shared/hoverIntent.ts'
 import { createGestureSession } from './shared/gesture.ts'
 import { targetPanelFor } from './app/SelectionPanelSync.ts'
+import { DocumentServiceImpl } from './app/DocumentServiceImpl.ts'
+import { ServiceRegistryImpl } from './kernel/ServiceRegistryImpl.ts'
+import { DiagnosticsStore } from './kernel/DiagnosticsStore.ts'
+import { DOCUMENT_COMMANDS, DOCUMENT_SERVICE, PREVIEW_SERVICE } from './api/tokens.ts'
+import type { DocTransport } from '../core/doc/io.ts'
+import type { ServerValidateResult, ValidationTransport } from '../core/doc/validate.ts'
+import type { PlaybackState, PreviewFrame, PreviewServicePort, PreviewStats } from './api/preview.ts'
+import { TimelineController } from '../plugins/core.timeline/state.ts'
 import { buildPropertyRows, clipRowSourceOf, readClipTiming, isRequiredMissing, outOfRangeCount, effectiveStaticValue, groupLabelOf, UNGROUPED_KEY } from '../features/effects/rows.ts'
 import { buildGroups, partitionGroups, summarizeRows, hasKeyframeContent } from '../features/effects/membership.ts'
 import {
@@ -151,7 +159,194 @@ function openStore(catalog: CatalogIndex, raw: JsonObject, options: { coalesceWi
   return { store, clipKey: handle.key, doc: parsed.doc }
 }
 
-function main(): void {
+/** 可控 ACK 的预览传输：seek 只有在测试显式 resolve 后才算完成。 */
+class ScrubPreviewTransport implements DocTransport, ValidationTransport, PreviewServicePort {
+  autoAckSeeks = true
+  connectedFlag = true
+  readonly seeks: number[] = []
+  readonly plays: Array<{ start?: number; end?: number }> = []
+  pauseCount = 0
+  stopCount = 0
+
+  private readonly pendingSeeks: Array<{
+    time: number
+    resolve: () => void
+    reject: (reason?: unknown) => void
+  }> = []
+  private readonly listeners = new Set<() => void>()
+  private readonly frameListeners = new Set<(frame: PreviewFrame) => void>()
+  private playbackState: PlaybackState = { time: 0, playing: false }
+
+  load(path: string): Promise<{ path: string; doc: JsonValue }> {
+    return Promise.resolve({ path, doc: cameraScript({ yaw: { value: 0 } }) })
+  }
+
+  save(path: string): Promise<{ path: string }> {
+    return Promise.resolve({ path })
+  }
+
+  validate(): Promise<ServerValidateResult> {
+    return Promise.resolve({ ok: true, issues: [] })
+  }
+
+  pushScript(): Promise<{ ok: boolean; reason?: string }> {
+    return Promise.resolve({ ok: true })
+  }
+
+  newScript(): Promise<{ path: string; doc: JsonValue }> {
+    return Promise.resolve({ path: 'untitled.json', doc: cameraScript({ yaw: { value: 0 } }) })
+  }
+
+  seek(time: number): Promise<void> {
+    this.seeks.push(time)
+    if (this.autoAckSeeks) {
+      return Promise.resolve()
+    }
+    return new Promise<void>((resolve, reject) => {
+      this.pendingSeeks.push({ time, resolve, reject })
+    })
+  }
+
+  pendingSeekCount(): number {
+    return this.pendingSeeks.length
+  }
+
+  resolveNextSeek(): boolean {
+    const next = this.pendingSeeks.shift()
+    if (next === undefined) {
+      return false
+    }
+    next.resolve()
+    return true
+  }
+
+  rejectNextSeek(reason: unknown = 'offline'): boolean {
+    const next = this.pendingSeeks.shift()
+    if (next === undefined) {
+      return false
+    }
+    next.reject(reason)
+    return true
+  }
+
+  play(start?: number, end?: number): void {
+    this.plays.push({ ...(start === undefined ? {} : { start }), ...(end === undefined ? {} : { end }) })
+  }
+
+  pause(): void {
+    this.pauseCount += 1
+  }
+
+  stop(): void {
+    this.stopCount += 1
+  }
+
+  connected(): boolean {
+    return this.connectedFlag
+  }
+
+  setConnected(connected: boolean): void {
+    this.connectedFlag = connected
+    this.emit()
+  }
+
+  stats(): PreviewStats | null {
+    return null
+  }
+
+  playback(): PlaybackState {
+    return { ...this.playbackState }
+  }
+
+  setPlayback(state: PlaybackState): void {
+    this.playbackState = { ...state }
+    this.emit()
+  }
+
+  lastFrameAt(): number | null {
+    return null
+  }
+
+  onFrame(listener: (frame: PreviewFrame) => void): () => void {
+    this.frameListeners.add(listener)
+    return () => this.frameListeners.delete(listener)
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  requestRefresh(): void {
+    // 自检不触发预览刷新。
+  }
+
+  private emit(): void {
+    for (const listener of [...this.listeners]) {
+      listener()
+    }
+  }
+}
+
+interface ScrubHarness {
+  transport: ScrubPreviewTransport
+  service: DocumentServiceImpl
+  controller: TimelineController
+  dispose(): void
+}
+
+/** 打开真实文档服务 + 控制器；seek 默认挂起，由用例决定何时 ACK。 */
+async function createScrubHarness(catalog: CatalogIndex, options: { connected?: boolean } = {}): Promise<ScrubHarness> {
+  const transport = new ScrubPreviewTransport()
+  transport.connectedFlag = options.connected ?? true
+  const service = new DocumentServiceImpl({
+    catalog,
+    transport,
+    diagnostics: new DiagnosticsStore(),
+  })
+  const opened = await service.open('verify06.json')
+  if (!opened.ok) {
+    throw new Error(`标尺夹具打开失败：${opened.error ?? 'unknown'}`)
+  }
+  transport.autoAckSeeks = false
+  transport.seeks.length = 0
+  transport.plays.length = 0
+  transport.pauseCount = 0
+  transport.stopCount = 0
+
+  const services = new ServiceRegistryImpl()
+  services.provide(DOCUMENT_SERVICE, service)
+  services.provide(DOCUMENT_COMMANDS, service)
+  services.provide(PREVIEW_SERVICE, transport)
+  const controller = new TimelineController(services)
+  controller.setViewportWidth(800)
+  return {
+    transport,
+    service,
+    controller,
+    dispose: () => {
+      controller.dispose()
+      service.dispose()
+    },
+  }
+}
+
+/** 让链式 Promise 与微任务队列全部跑完，再断言（不依赖真实等待时长）。 */
+async function settleScrub(): Promise<void> {
+  for (let turn = 0; turn < 4; turn += 1) {
+    await Promise.resolve()
+  }
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  for (let turn = 0; turn < 6; turn += 1) {
+    await Promise.resolve()
+  }
+}
+
+function closeTo(actual: number, expected: number): boolean {
+  return Math.abs(actual - expected) <= 1e-6
+}
+
+async function main(): Promise<void> {
   const catalog = indexCatalog(buildCatalog('verify-06'))
 
   // ── 1. 共享悬停意图 ─────────────────────────────────────────────
@@ -1000,10 +1195,324 @@ function main(): void {
       groupLabel: '',
     }))
   }
+
+  // ── 15. 时间标尺拖动：本地即时 / latest-only / 终目标 ACK ─────────
+  {
+    const harness = await createScrubHarness(catalog)
+    const { controller, transport } = harness
+    try {
+      const playhead = (): number => controller.session.value.playhead
+
+      // 同一段同步手势：首帧立即发，中间目标只进队列，松手清掉中间节流项。
+      controller.beginScrub(1.2)
+      check('06-13 标尺：按下立即更新局部播放头', closeTo(playhead(), 1.2), playhead())
+      check('06-13 标尺：首个定位请求已发出',
+        transport.seeks.length === 1 && closeTo(transport.seeks[0] ?? -1, 1.2), transport.seeks)
+
+      controller.updateScrub(1.6)
+      controller.updateScrub(2)
+      controller.updateScrub(2.4)
+      check('06-13 标尺：拖动中局部播放头即时跟随', closeTo(playhead(), 2.4), playhead())
+
+      controller.endScrub(2.8)
+      check('06-13 标尺：松手立即显示终目标', closeTo(playhead(), 2.8), playhead())
+      await settleScrub()
+      check('06-13 标尺：前一请求在途时中间目标不逐个发出',
+        transport.seeks.length === 1, transport.seeks)
+      check('06-13 标尺：终目标等待前一 ACK 才发出',
+        transport.seeks.length === 1, transport.seeks)
+
+      transport.resolveNextSeek()
+      await settleScrub()
+      check('06-13 标尺：前一 ACK 后只发最后目标',
+        transport.seeks.length === 2 && closeTo(transport.seeks[1] ?? -1, 2.8), transport.seeks)
+      check('06-13 标尺：最后目标在途等待 ACK',
+        transport.pendingSeekCount() === 1, transport.pendingSeekCount())
+
+      // seek ACK 只有 op/ok/reason，不含 time；播放起点必须来自最后一次请求的目标。
+      const playsBefore = transport.plays.length
+      controller.play()
+      await settleScrub()
+      check('06-13 播放：终目标 ACK 前不开始播放',
+        transport.plays.length === playsBefore, transport.plays)
+
+      transport.resolveNextSeek()
+      await settleScrub()
+      const startedAt = transport.plays[playsBefore]?.start
+      check('06-13 播放：终目标 ACK 后从终目标时间开始播放',
+        transport.plays.length === playsBefore + 1
+        && (startedAt === undefined || closeTo(startedAt, 2.8)),
+        transport.plays)
+      check('06-13 标尺：最后目标实际完成（无在途请求）',
+        transport.pendingSeekCount() === 0, transport.pendingSeekCount())
+
+      transport.setPlayback({ time: 3, playing: true })
+      await settleScrub()
+      check('06-13 播放：最终 ACK 后正常播放状态可接管',
+        closeTo(playhead(), 3) && controller.playing.value === true,
+        { playhead: playhead(), playing: controller.playing.value })
+    } finally {
+      harness.dispose()
+    }
+  }
+
+  // ── 16. 拖动期间迟到的旧播放状态：不回跳、也不自动续播 ──────────
+  {
+    const harness = await createScrubHarness(catalog)
+    const { controller, transport } = harness
+    try {
+      controller.beginScrub(1.2)
+      await settleScrub()
+      check('06-13 旧状态：首个定位已发出', transport.seeks.length === 1, transport.seeks)
+      controller.endScrub(2.6)
+      await settleScrub()
+      transport.resolveNextSeek()
+      await settleScrub()
+      check('06-13 旧状态：终目标已发出并等待 ACK',
+        transport.pendingSeekCount() === 1 && closeTo(transport.seeks.at(-1) ?? -1, 2.6),
+        { seeks: transport.seeks, pending: transport.pendingSeekCount() })
+
+      // 模组 seek 会先回推 paused，再回推更早的 playing；两者都可能在 ACK 前到达。
+      transport.setPlayback({ time: 1, playing: false })
+      transport.setPlayback({ time: 1, playing: true })
+      await settleScrub()
+      check('06-13 旧状态：ACK 前迟到 playing 不回跳播放头',
+        closeTo(controller.session.value.playhead, 2.6) && controller.playing.value === false,
+        { playhead: controller.session.value.playhead, playing: controller.playing.value })
+
+      transport.resolveNextSeek()
+      await settleScrub()
+      check('06-13 旧状态：终目标 ACK 后仍保持暂停',
+        transport.plays.length === 0 && controller.playing.value === false,
+        { plays: transport.plays, playing: controller.playing.value })
+      check('06-13 旧状态：终目标 ACK 后播放头仍是终目标',
+        closeTo(controller.session.value.playhead, 2.6), controller.session.value.playhead)
+    } finally {
+      harness.dispose()
+    }
+  }
+
+  // ── 17. 离线时拖动仍更新本地显示 ─────────────────────────────────
+  {
+    const harness = await createScrubHarness(catalog, { connected: false })
+    const { controller, transport } = harness
+    try {
+      controller.beginScrub(3.2)
+      check('06-13 离线：按下仍即时更新局部播放头',
+        closeTo(controller.session.value.playhead, 3.2), controller.session.value.playhead)
+      controller.updateScrub(3.4)
+      check('06-13 离线：拖动中局部播放头即时跟随',
+        closeTo(controller.session.value.playhead, 3.4), controller.session.value.playhead)
+      controller.endScrub(3.6)
+      check('06-13 离线：松手显示终目标',
+        closeTo(controller.session.value.playhead, 3.6), controller.session.value.playhead)
+      await settleScrub()
+      check('06-13 离线：无连接也保持终目标显示',
+        closeTo(controller.session.value.playhead, 3.6), controller.session.value.playhead)
+      check('06-13 离线：不开始播放', transport.plays.length === 0, transport.plays)
+      while (transport.resolveNextSeek()) {
+        // 清空可能存在的离线定位，避免影响后续断言。
+      }
+      await settleScrub()
+      check('06-13 离线：清理在途请求后仍保持终目标',
+        closeTo(controller.session.value.playhead, 3.6), controller.session.value.playhead)
+    } finally {
+      harness.dispose()
+    }
+  }
+
+  // ── 18. 同时间定位：去重只限同一次拖动，不跨播放 / 新手势 ─────────
+  {
+    const harness = await createScrubHarness(catalog)
+    const { controller, transport } = harness
+    try {
+      // 松手前 ACK：同一手势同目标不再补发。
+      controller.beginScrub(4)
+      await settleScrub()
+      transport.resolveNextSeek()
+      await settleScrub()
+      controller.endScrub(4)
+      await settleScrub()
+      check('06-13 去重：松手前同目标 ACK 后不补发',
+        transport.seeks.length === 1, transport.seeks)
+
+      // 松手后 ACK：同一手势同目标同样只发一次。
+      controller.beginScrub(2)
+      controller.endScrub(2)
+      await settleScrub()
+      check('06-13 去重：松手后同目标 ACK 前只发一次',
+        transport.seeks.length === 2 && closeTo(transport.seeks[1] ?? -1, 2), transport.seeks)
+      transport.resolveNextSeek()
+      await settleScrub()
+      check('06-13 去重：终目标 ACK 后不补发', transport.seeks.length === 2, transport.seeks)
+
+      // 显式播放 / stop 之后，新的同时间离散定位仍需真实请求。
+      const playsBefore = transport.plays.length
+      controller.play()
+      await settleScrub()
+      check('06-13 去重：定位后显式播放从该目标开始',
+        transport.plays.length === playsBefore + 1
+        && closeTo(transport.plays[playsBefore]?.start ?? -1, 2), transport.plays)
+      controller.stop()
+      controller.seek(2)
+      await settleScrub()
+      check('06-13 去重：跨播放的同时间离散定位重新发送',
+        transport.seeks.length === 3 && closeTo(transport.seeks[2] ?? -1, 2), transport.seeks)
+      check('06-13 去重：新的同时间定位单在途',
+        transport.pendingSeekCount() === 1, transport.pendingSeekCount())
+      transport.resolveNextSeek()
+      await settleScrub()
+
+      // 同一手势已命中的终目标不补发；但新手势不能沿用这次去重。
+      controller.beginScrub(3)
+      await settleScrub()
+      transport.resolveNextSeek()
+      await settleScrub()
+      controller.endScrub(3)
+      await settleScrub()
+      check('06-13 去重：同一手势已命中的终目标不补发',
+        transport.seeks.length === 4, transport.seeks)
+      controller.beginScrub(3)
+      controller.endScrub(3)
+      await settleScrub()
+      check('06-13 去重：新拖动同目标不因上次命中被跳过',
+        transport.seeks.length === 5 && closeTo(transport.seeks[4] ?? -1, 3), transport.seeks)
+      transport.resolveNextSeek()
+      await settleScrub()
+    } finally {
+      harness.dispose()
+    }
+  }
+
+  // ── 19. 连接边界后的旧 move / up / ACK：不得改写本地与新拖动 ──────
+  {
+    const harness = await createScrubHarness(catalog)
+    const { controller, transport } = harness
+    try {
+      controller.beginScrub(2)
+      controller.updateScrub(2.4)
+      await settleScrub()
+      check('06-13 边界：边界前定位在途',
+        transport.pendingSeekCount() === 1, transport.seeks)
+
+      transport.setConnected(false)
+      await settleScrub()
+      const seeksAfterBoundary = transport.seeks.length
+      controller.updateScrub(3)
+      controller.endScrub(3.2)
+      await settleScrub()
+      check('06-13 边界：旧 move / up 不再定位',
+        transport.seeks.length === seeksAfterBoundary, transport.seeks)
+      check('06-13 边界：旧 move / up 不改播放头',
+        closeTo(controller.session.value.playhead, 2.4), controller.session.value.playhead)
+
+      transport.resolveNextSeek()
+      await settleScrub()
+      check('06-13 边界：边界后的旧 ACK 不改播放头',
+        closeTo(controller.session.value.playhead, 2.4), controller.session.value.playhead)
+
+      transport.setConnected(true)
+      await settleScrub()
+      controller.beginScrub(1)
+      controller.updateScrub(1.2)
+      controller.endScrub(1.5)
+      await settleScrub()
+      check('06-13 边界：重连后的新手势正常首帧发送',
+        closeTo(transport.seeks.at(-1) ?? -1, 1), transport.seeks)
+      transport.resolveNextSeek()
+      await settleScrub()
+      check('06-13 边界：新手势终目标在 ACK 后发出',
+        closeTo(transport.seeks.at(-1) ?? -1, 1.5), transport.seeks)
+      transport.resolveNextSeek()
+      await settleScrub()
+      check('06-13 边界：新手势终目标生效且不自动播放',
+        closeTo(controller.session.value.playhead, 1.5) && transport.plays.length === 0,
+        { playhead: controller.session.value.playhead, plays: transport.plays })
+    } finally {
+      harness.dispose()
+    }
+  }
+
+  // ── 20. 显式播放起点：旧语义 / 用户定位 / 预览范围 ────────────────
+  {
+    const harness = await createScrubHarness(catalog)
+    const { controller, service, transport } = harness
+    try {
+      // 程序 setPlayhead 不算用户定位：普通播放仍从 0。
+      service.setPlayhead(7.25)
+      await settleScrub()
+      controller.play()
+      await settleScrub()
+      check('06-13 播放：无用户定位时普通播放从 0 开始',
+        transport.plays.length === 1 && closeTo(transport.plays[0]?.start ?? -1, 0), transport.plays)
+
+      // 既有区间入口：无用户定位时预览范围决定起点 / 终点；A-B 仍归模组循环。
+      controller.stop()
+      controller.setPreviewRange({ start: 2, end: 8 })
+      await settleScrub()
+      controller.play()
+      await settleScrub()
+      check('06-13 播放：预览范围起点保留为播放起点',
+        transport.plays.length === 2
+        && closeTo(transport.plays[1]?.start ?? -1, 2)
+        && closeTo(transport.plays[1]?.end ?? -1, 8), transport.plays)
+
+      // 用户定位后显式 play 等最终 ACK，并从该目标开始；程序 playhead 不抢占。
+      controller.stop()
+      controller.seek(5)
+      await settleScrub()
+      service.setPlayhead(1)
+      await settleScrub()
+      const playsBefore = transport.plays.length
+      controller.play()
+      await settleScrub()
+      check('06-13 播放：用户定位 ACK 前不开始播放',
+        transport.plays.length === playsBefore, transport.plays)
+      transport.resolveNextSeek()
+      await settleScrub()
+      check('06-13 播放：ACK 后从用户确认的目标继续，不取程序 playhead',
+        transport.plays.length === playsBefore + 1
+        && closeTo(transport.plays[playsBefore]?.start ?? -1, 5), transport.plays)
+    } finally {
+      harness.dispose()
+    }
+  }
+
+  // ── 21. 排队中的播放：新拖动后不得迟发（含旧 ACK） ────────────────
+  {
+    const harness = await createScrubHarness(catalog)
+    const { controller, transport } = harness
+    try {
+      controller.seek(6)
+      await settleScrub()
+      controller.play()
+      await settleScrub()
+      const playsBefore = transport.plays.length
+      controller.beginScrub(1)
+      controller.endScrub(1.5)
+      await settleScrub()
+      transport.resolveNextSeek()
+      await settleScrub()
+      transport.resolveNextSeek()
+      await settleScrub()
+      check('06-13 播放：新拖动取消排队播放，旧 ACK 后不迟发',
+        transport.plays.length === playsBefore, transport.plays)
+      check('06-13 播放：取消后本地仍停在新终目标',
+        closeTo(controller.session.value.playhead, 1.5), controller.session.value.playhead)
+    } finally {
+      harness.dispose()
+    }
+  }
 }
 
-main()
-console.log(`summary ok=${ok} fail=${fail}`)
-if (fail > 0) {
+main().then(() => {
+  console.log(`summary ok=${ok} fail=${fail}`)
+  if (fail > 0) {
+    process.exitCode = 1
+  }
+}).catch((error: unknown) => {
+  fail += 1
+  console.log(`FAIL 06 自检执行异常：${format(error)}`)
+  console.log(`summary ok=${ok} fail=${fail}`)
   process.exitCode = 1
-}
+})

@@ -43,7 +43,7 @@ import type {
   TrackSessionView,
   TrackViewEntry,
 } from '../../workbench/api/documents.ts'
-import type { PreviewServicePort } from '../../workbench/api/preview.ts'
+import type { PlaybackState, PreviewServicePort } from '../../workbench/api/preview.ts'
 import type { SelectionServicePort } from '../../workbench/api/selection.ts'
 import type { ServiceRegistry } from '../../workbench/api/services.ts'
 import {
@@ -185,6 +185,346 @@ const TRACK_CLIP_DEFAULTS: Readonly<Record<BuiltinTrackType, ReadonlyArray<reado
   ADJUST: [['exposure', 0]],
 }
 
+/** 中间目标最小发送间隔（毫秒）；最终目标不受此节流。 */
+const SEEK_INTERVAL_MS = 80
+/** 视为「已在同一位置」的时间阈值（秒）。 */
+const SEEK_SAME_EPSILON = 1e-6
+
+interface PreviewSeekHooks {
+  /** 物理发送一次（串行，一次一个在途）。 */
+  send(time: number): Promise<void>
+  /** 当前连接是否可发；断线时定位只本地生效。 */
+  available(): boolean
+  /** 失败可见；同一失败连续段只报一次。 */
+  failed(reason: string): void
+  /** 无手势 / 无在途 / 无待发：恢复服务端播放态同步。 */
+  idle(): void
+}
+
+/**
+ * 预览定位队列（05-12）。
+ *
+ * 模组 `editor.seek` 自带「暂停 + 定位 + 补帧」，ACK 在 `playback.state` 之后、
+ * 为可靠消息；因此这里用 ACK 作为状态接管边界：在最终 ACK 前屏蔽旧播放态。
+ * 中间目标 latest-only 且限频；最终目标不节流、不被旧 ACK 吞掉。
+ * 同一连接内已有物理请求在途时，换拖动 / 换文档只卸掉逻辑尾项，不并发发送。
+ */
+class PreviewSeekFlow {
+  private readonly hooks: PreviewSeekHooks
+  /** 逻辑代际：文档 / 连接变化后旧回调只释放物理闸门，不写状态。 */
+  private generation = 0
+  /** 意图代际：新手势 / 离散定位 / 取消会换代；同一次拖动的 end 不换代。 */
+  private intent = 0
+  private gesture = false
+  private desired: number | null = null
+  private finalTarget: number | null = null
+  private timer: ReturnType<typeof setTimeout> | null = null
+  private lastDispatchAt = 0
+  /** 服务端最近一次成功 ACK 的物理位置（仅用于中间目标去重）。 */
+  private lastSent: number | null = null
+  /** 本意图内成功 ACK 的目标：只允许它省掉同一次拖动的重复最终定位。 */
+  private deliveredTarget: number | null = null
+  /** 新拖动首帧在旧闸门释放后仍应立即发送。 */
+  private headUrgent = false
+  /** 最近一段连续失败（供显式播放前恢复）。 */
+  private failed = false
+  private failureReported = false
+  private inFlight = false
+  private inFlightToken = 0
+  private waiters: Array<(delivered: boolean) => void> = []
+  private wasActive = false
+
+  constructor(hooks: PreviewSeekHooks) {
+    this.hooks = hooks
+  }
+
+  /** 是否有手势 / 在途 / 待发：期间屏蔽旧播放态的播放头与 playing 回写。 */
+  get busy(): boolean {
+    return this.gesture || this.inFlight || this.desired !== null
+      || this.finalTarget !== null || this.timer !== null
+  }
+
+  /** 开始拖动播放头：立即给首帧目标；后续中间目标限频。 */
+  begin(time: number): void {
+    this.supersedeIntent()
+    this.gesture = true
+    this.failureReported = false
+    this.desired = time
+    this.headUrgent = true
+    this.pump(true)
+  }
+
+  /** 拖动中：只保留最新中间目标。 */
+  update(time: number): void {
+    if (!this.gesture) {
+      // 没有 begin 的运动按一次新的最终定位处理，避免丢最后位置。
+      void this.requestFinal(time, true)
+      return
+    }
+    this.schedule(time)
+  }
+
+  /**
+   * 松手 / 离散 seek：最终目标立即排队，等 ACK。
+   * `continueGesture` 仅由同一次拖动的 end 传入；其余定位一律换代去重。
+   */
+  finish(time: number, continueGesture = false): Promise<boolean> {
+    return this.requestFinal(time, !(continueGesture && this.gesture))
+  }
+
+  /** 取消拖动：卸掉尾项与计时器，保留最后本地位置；在途请求继续占闸门。 */
+  cancel(): void {
+    this.supersedeIntent()
+    this.gesture = false
+    this.syncIdle()
+  }
+
+  /**
+   * 连接 / 文档边界：旧逻辑结果（含等待者）全部失效。
+   * `unlocked`（断线）立即释放物理闸门；同连接则等旧请求 settle 后再发新目标。
+   */
+  reset(unlocked: boolean): void {
+    this.generation += 1
+    this.supersedeIntent()
+    this.gesture = false
+    this.lastSent = null
+    this.lastDispatchAt = 0
+    this.failed = false
+    this.failureReported = false
+    if (unlocked) {
+      this.inFlight = false
+      this.inFlightToken += 1
+    }
+    // 调用方自己决定边界后的状态同步，这里不触发 idle 回调。
+    this.wasActive = this.inFlight
+  }
+
+  /** 显式播放前：若上次最终定位失败，用当前本地位置重试一次再继续。 */
+  recover(time: number): Promise<boolean> | null {
+    if (!this.failed) {
+      return null
+    }
+    this.failureReported = false
+    return this.requestFinal(time, true)
+  }
+
+  /** 等当前最终定位 ACK；空闲时返回 null。 */
+  whenSettled(): Promise<boolean> | null {
+    if (!this.busy) {
+      return null
+    }
+    return new Promise<boolean>((resolve) => {
+      this.waiters.push(resolve)
+    })
+  }
+
+  private requestFinal(time: number, newIntent: boolean): Promise<boolean> {
+    if (newIntent) {
+      this.supersedeIntent()
+    } else {
+      this.clearTail()
+    }
+    this.gesture = false
+    if (!this.inFlight && this.desired === null && this.same(this.deliveredTarget, time)) {
+      // 同一次拖动中该目标已成功 ACK：最终定位不必重复发送。
+      this.failed = false
+      this.failureReported = false
+      this.syncIdle()
+      return Promise.resolve(true)
+    }
+    this.finalTarget = time
+    this.desired = time
+    const delivered = new Promise<boolean>((resolve) => {
+      this.waiters.push(resolve)
+    })
+    this.pump()
+    return delivered
+  }
+
+  private schedule(time: number): void {
+    this.desired = time
+    this.pump()
+  }
+
+  private pump(urgentOverride?: boolean): void {
+    if (this.inFlight || this.desired === null) {
+      this.syncIdle()
+      return
+    }
+    const urgent = urgentOverride ?? (this.finalTarget !== null || this.headUrgent)
+    if (this.timer !== null) {
+      if (!urgent) {
+        this.syncIdle()
+        return
+      }
+      this.clearTimer()
+    }
+    if (!urgent) {
+      const wait = SEEK_INTERVAL_MS - (Date.now() - this.lastDispatchAt)
+      if (wait > 0) {
+        this.setTimer(wait)
+        this.syncIdle()
+        return
+      }
+    }
+    this.dispatch()
+  }
+
+  private dispatch(): void {
+    if (this.inFlight) {
+      return
+    }
+    const time = this.desired
+    if (time === null) {
+      this.syncIdle()
+      return
+    }
+    this.desired = null
+    this.headUrgent = false
+    this.clearTimer()
+    if (this.finalTarget === null && this.same(this.lastSent, time)) {
+      // 中间目标已在服务端：不重复发。
+      this.syncIdle()
+      return
+    }
+    if (!this.hooks.available()) {
+      // 断线：只保留本地位置；最终目标视为本地完成，不排队、不报错。
+      if (this.finalTarget !== null) {
+        this.finalTarget = null
+        this.failed = false
+        this.failureReported = false
+        this.resolveWaiters(true)
+      }
+      this.syncIdle()
+      return
+    }
+    this.lastDispatchAt = Date.now()
+    this.inFlight = true
+    const token = ++this.inFlightToken
+    const generation = this.generation
+    const intent = this.intent
+    this.hooks.send(time).then(
+      () => this.settle(token, generation, intent, time, null),
+      (error: unknown) => this.settle(token, generation, intent, time, error),
+    )
+    this.syncIdle()
+  }
+
+  private settle(
+    token: number,
+    generation: number,
+    intent: number,
+    time: number,
+    error: unknown,
+  ): void {
+    if (token !== this.inFlightToken) {
+      return
+    }
+    this.inFlight = false
+    if (generation === this.generation && intent === this.intent) {
+      if (error !== null) {
+        this.failed = true
+        if (this.hooks.available() && !this.failureReported) {
+          this.failureReported = true
+          this.hooks.failed(errorText(error))
+        }
+        // 最终目标且没有更新的尾项：明确失败，不无限重试。
+        if (this.finalTarget !== null && this.desired === null) {
+          this.finalTarget = null
+          this.resolveWaiters(false)
+        }
+      } else {
+        this.lastSent = time
+        this.deliveredTarget = time
+        this.failed = false
+        this.failureReported = false
+        if (this.desired !== null && this.same(this.desired, time)) {
+          this.desired = null
+        }
+        if (this.finalTarget !== null && this.desired === null
+          && this.same(this.finalTarget, time)) {
+          this.finalTarget = null
+          this.resolveWaiters(true)
+        }
+      }
+    }
+    // 旧代际 / 旧意图只释放物理闸门；若新意图已排了目标，接着发。
+    this.pump()
+    this.syncIdle()
+  }
+
+  /** 换代：旧 ACK / reject 不再写去重、成功或失败状态，只释放物理闸门。 */
+  private supersedeIntent(): void {
+    this.intent += 1
+    this.deliveredTarget = null
+    this.clearTail()
+    this.resolveWaiters(false)
+  }
+
+  /** 卸掉尾项但保留本次拖动已交付的目标与等待者（同手势 end 共用 ACK）。 */
+  private clearTail(): void {
+    this.desired = null
+    this.finalTarget = null
+    this.headUrgent = false
+    this.clearTimer()
+  }
+
+  private resolveWaiters(delivered: boolean): void {
+    const waiters = this.waiters.splice(0)
+    for (const resolve of waiters) {
+      resolve(delivered)
+    }
+  }
+
+  private syncIdle(): void {
+    const active = this.busy
+    if (this.wasActive && !active) {
+      this.wasActive = false
+      this.resolveWaiters(true)
+      this.hooks.idle()
+    } else if (active) {
+      this.wasActive = true
+    }
+  }
+
+  private same(value: number | null, time: number): boolean {
+    return value !== null && Math.abs(value - time) <= SEEK_SAME_EPSILON
+  }
+
+  private setTimer(delay: number): void {
+    if (this.timer !== null) {
+      return
+    }
+    this.timer = setTimeout(() => {
+      this.timer = null
+      this.pump()
+    }, Math.max(0, delay))
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+  }
+}
+
+/** 失败原因尽量可读；不把异常对象直接塞给通知。 */
+function errorText(error: unknown): string {
+  if (error instanceof Error && error.message.length > 0) {
+    return error.message
+  }
+  if (typeof error === 'string' && error.length > 0) {
+    return error
+  }
+  return '未知原因'
+}
+
+/** 播放态值相等（transport 每次返回新对象）。 */
+function samePlayback(a: PlaybackState, b: PlaybackState): boolean {
+  return a.playing === b.playing && Math.abs(a.time - b.time) <= SEEK_SAME_EPSILON
+}
+
 /** 控制器依赖（激活时注入；面板 / 命令共用同一实例）。 */
 export class TimelineController {
   private readonly commands: DocumentCommands
@@ -247,6 +587,20 @@ export class TimelineController {
   readonly playing: Ref<boolean> = ref(false)
   readonly previewConnected: Ref<boolean> = ref(false)
 
+  /** 预览定位队列（本地即时更新 + 单在途 + 最终 ACK 边界）。 */
+  private readonly seekFlow: PreviewSeekFlow
+  private scrubbing = false
+  /** 用户定位（seek / scrub）后待显式播放的目标；程序 setPlayhead 不写入。 */
+  private playTarget: number | null = null
+  private playQueued = false
+  /** 显式播放等待 ACK 的代际：pause / stop / 边界变化后旧闸门不得再 play。 */
+  private playGateToken = 0
+  /** ACK 边界时的播放态快照：只让值发生变化（=ACK 之后的新通知）接管 UI。 */
+  private playbackHold: PlaybackState | null = null
+  /** 文档身份（路径 / meta.id）：变化时旧定位与旧回写失效。 */
+  private lastDocPath: string | null | undefined = undefined
+  private lastDocId: string | null | undefined = undefined
+
   private fittedDocId: string | null = null
 
   constructor(services: ServiceRegistry) {
@@ -261,6 +615,22 @@ export class TimelineController {
     this.preview = services.get(PREVIEW_SERVICE)
     this.catalog = services.get(CATALOG_SERVICE)
     this.status = services.get(STATUS_SERVICE)
+
+    this.seekFlow = new PreviewSeekFlow({
+      send: (time) => this.documents.seekPreview(time),
+      available: () => this.preview !== undefined && this.preview.connected(),
+      failed: (reason) => this.notify(`跳转失败：${reason}`, 'warning'),
+      idle: () => {
+        if (this.disposed) {
+          return
+        }
+        // ACK 是接管边界，但 ACK 之前的 playback.state 可能已积存在 transport
+        // 缓存里（这次 seek 的 state 也可能被丢）；只记录快照，不主动应用到 UI。
+        // 之后只有缓存值变化（= ACK 之后的新通知）才允许接管。
+        this.scrubbing = false
+        this.playbackHold = this.preview?.playback() ?? null
+      },
+    })
 
     this.view = shallowRef<ScriptView | null>(documents.view())
     this.session = shallowRef<SessionView>(documents.sessionView())
@@ -303,6 +673,10 @@ export class TimelineController {
       return
     }
     this.disposed = true
+    this.scrubbing = false
+    this.cancelPendingPlay()
+    // 销毁：等待中的播放 / 旧定位结果全部作废，物理闸门立即释放。
+    this.seekFlow.reset(true)
     for (const unsubscribe of this.unsubscribers.splice(0)) {
       unsubscribe()
     }
@@ -562,11 +936,85 @@ export class TimelineController {
     this.interaction.toggleSnap()
   }
 
+  /**
+   * 用户离散定位（键盘、时间输入、标记点击）：本地立即移动，并走同一
+   * 单在途队列；程序 / 播放态回写只走 `documents.setPlayhead`，不经过这里。
+   */
   seek(time: number): void {
-    if (!Number.isFinite(time)) {
+    const target = this.clampSeekTime(time)
+    if (target === null) {
       return
     }
-    this.documents.setPlayhead(Math.max(0, time))
+    this.cancelPendingPlay()
+    this.scrubbing = false
+    this.playing.value = false
+    this.documents.setPlayhead(target)
+    this.playTarget = target
+    void this.seekFlow.finish(target)
+  }
+
+  /** 开始拖动播放头：本地立即跟手，服务端首帧目标立即排队。 */
+  beginScrub(time: number): void {
+    if (this.disposed) {
+      return
+    }
+    const target = this.clampSeekTime(time)
+    if (target === null) {
+      return
+    }
+    // 新拖动取消排队中的显式播放，避免 ACK 后在拖动中迟发。
+    this.cancelPendingPlay()
+    this.scrubbing = true
+    this.playing.value = false
+    this.documents.setPlayhead(target)
+    this.playTarget = target
+    this.seekFlow.begin(target)
+  }
+
+  /** 拖动中：本地每帧更新，在线只保最新中间目标且限频。 */
+  updateScrub(time: number): void {
+    if (this.disposed || !this.scrubbing) {
+      return
+    }
+    const target = this.clampSeekTime(time)
+    if (target === null) {
+      return
+    }
+    this.documents.setPlayhead(target)
+    this.playTarget = target
+    this.seekFlow.update(target)
+  }
+
+  /** 松手：本地停在最终位置；最终目标不节流，ACK 前不接管旧播放态。 */
+  endScrub(time: number): void {
+    if (this.disposed || !this.scrubbing) {
+      return
+    }
+    const target = this.clampSeekTime(time)
+    if (target !== null) {
+      this.documents.setPlayhead(target)
+    }
+    const final = target ?? this.session.value.playhead
+    this.scrubbing = false
+    this.playTarget = final
+    void this.seekFlow.finish(final, true)
+  }
+
+  /** 取消拖动（Escape / pointercancel / 卸载）：保留最后本地位置，不恢复自动播放。 */
+  cancelScrub(): void {
+    if (this.disposed) {
+      return
+    }
+    this.scrubbing = false
+    this.cancelPendingPlay()
+    this.seekFlow.cancel()
+  }
+
+  private clampSeekTime(time: number): number | null {
+    if (!Number.isFinite(time)) {
+      return null
+    }
+    return Math.max(0, time)
   }
 
   // ── 事件标记层交互（11-14） ──────────────────────────────────
@@ -620,8 +1068,19 @@ export class TimelineController {
     const end = view.infinite || view.duration <= 0
       ? this.displayRange.value.end
       : Math.max(start, view.start + view.duration)
-    void this.documents.seekPreview(start).then(() => {
-      this.preview?.play(start, end)
+    const preview = this.preview
+    if (preview === undefined) {
+      return
+    }
+    this.scrubbing = false
+    this.playing.value = false
+    this.cancelPendingPlay()
+    const token = this.playGateToken
+    void this.seekFlow.finish(start).then((delivered) => {
+      if (token !== this.playGateToken || !delivered || this.disposed || !preview.connected()) {
+        return
+      }
+      preview.play(start, end)
     })
   }
 
@@ -1335,17 +1794,61 @@ export class TimelineController {
   // ── 播放 ─────────────────────────────────────────────────────
 
   play(): boolean {
-    if (!this.canPlay.value || this.preview === undefined) {
+    const preview = this.preview
+    if (!this.canPlay.value || preview === undefined) {
       this.notify(this.transportReason.value ?? '未连接播放端', 'warning')
       return false
     }
-    const preview = this.session.value.previewRange
-    if (preview !== null) {
-      this.preview.play(preview.start, preview.end)
-    } else {
-      this.preview.play(0, this.displayRange.value.end)
+    if (this.playQueued) {
+      return true
     }
+    if (this.scrubbing) {
+      // 显式播放在拖动中触发：先把当前本地位置作为最终目标排队。
+      this.endScrub(this.session.value.playhead)
+    }
+    // 只认用户定位（seek / scrub）留下的目标；程序 setPlayhead 不算。
+    const target = this.playTarget
+    const gate = (target === null ? null : this.seekFlow.recover(target))
+      ?? this.seekFlow.whenSettled()
+    if (gate === null) {
+      this.startPlay(preview, target)
+      return true
+    }
+    // 最终定位 ACK 之后再继续，从最终位置开始；失败 / 被新意图取代则不播放。
+    const token = ++this.playGateToken
+    this.playQueued = true
+    void gate.then((delivered) => {
+      if (token !== this.playGateToken) {
+        return
+      }
+      this.playQueued = false
+      if (!delivered || this.disposed) {
+        return
+      }
+      if (!this.canPlay.value) {
+        this.notify(this.transportReason.value ?? '未连接播放端', 'warning')
+        return
+      }
+      this.startPlay(preview, target)
+    })
     return true
+  }
+
+  private cancelPendingPlay(): void {
+    this.playGateToken += 1
+    this.playQueued = false
+  }
+
+  private startPlay(preview: PreviewServicePort, target: number | null): void {
+    // 用户定位后显式播放用该目标；否则沿用旧起点：预览范围起点或 0。
+    // A-B 是模组循环，不改变预览 play 的起点；预览范围只额外约束结束点。
+    const range = this.session.value.previewRange
+    const start = Math.max(0, target ?? range?.start ?? 0)
+    const end = range === null || range.end <= start
+      ? this.displayRange.value.end
+      : range.end
+    this.playTarget = null
+    preview.play(start, end)
   }
 
   pause(): void {
@@ -1353,6 +1856,7 @@ export class TimelineController {
       this.notify('未连接播放端', 'warning')
       return
     }
+    this.cancelPendingPlay()
     this.preview.pause()
   }
 
@@ -1361,6 +1865,7 @@ export class TimelineController {
       this.notify('未连接播放端', 'warning')
       return
     }
+    this.cancelPendingPlay()
     this.preview.stop()
   }
 
@@ -1376,6 +1881,12 @@ export class TimelineController {
     if (this.disposed) {
       return
     }
+    if (this.lastDocPath !== undefined
+      && (summary.path !== this.lastDocPath || summary.docId !== this.lastDocId)) {
+      this.abandonSeek()
+    }
+    this.lastDocPath = summary.path
+    this.lastDocId = summary.docId
     if (summary.revision !== this.lastRevision) {
       this.lastRevision = summary.revision
       this.view.value = this.documents.view()
@@ -1384,12 +1895,52 @@ export class TimelineController {
     this.selection.value = this.selectionService?.snapshot() ?? this.selection.value
   }
 
+  /** 文档窗口变化：卸掉旧定位尾项 / 等待者；断线时立即解锁。 */
+  private abandonSeek(): void {
+    this.scrubbing = false
+    this.playTarget = null
+    this.cancelPendingPlay()
+    this.playing.value = false
+    // 旧文档的播放态缓存不能回填到新文档。
+    this.playbackHold = this.preview?.playback() ?? null
+    this.seekFlow.reset(!(this.preview?.connected() ?? false))
+  }
+
   private syncPlayback(): void {
     if (this.preview === undefined) {
       return
     }
-    this.previewConnected.value = this.preview.connected()
+    const connected = this.preview.connected()
+    const changed = connected !== this.previewConnected.value
+    this.previewConnected.value = connected
+    if (changed) {
+      // 连接边界：旧回执 / 旧播放态失效；重连后等新的 playback.state。
+      this.scrubbing = false
+      this.playTarget = null
+      this.cancelPendingPlay()
+      this.playing.value = false
+      this.playbackHold = null
+      this.seekFlow.reset(!connected)
+      return
+    }
+    if (!connected) {
+      // 断线时旧的 playing/time 不能把本地 UI 拉回去。
+      this.playing.value = false
+      return
+    }
+    if (this.seekFlow.busy) {
+      // 手势 / 定位 ACK 之前：旧 playing/time 不允许夺回播放头。
+      this.playing.value = false
+      return
+    }
     const state = this.preview.playback()
+    if (this.playbackHold !== null) {
+      if (samePlayback(state, this.playbackHold)) {
+        // 缓存还是 ACK 前的旧值（seek 的新 state 可能被丢）：不接管。
+        return
+      }
+      this.playbackHold = null
+    }
     this.playing.value = state.playing
     if (state.playing && Number.isFinite(state.time)) {
       const next = Math.max(0, state.time)

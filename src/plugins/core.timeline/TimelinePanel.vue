@@ -240,7 +240,7 @@ watch(
 onBeforeUnmount(() => {
   observer?.disconnect()
   observer = null
-  cancelGesture()
+  abortGesture()
 })
 
 let scrollFrame = 0
@@ -363,14 +363,16 @@ const pointer = { x: 0, y: 0 }
 function addWindowListeners(): void {
   window.addEventListener('pointermove', onWindowPointerMove)
   window.addEventListener('pointerup', onWindowPointerUp)
-  window.addEventListener('pointercancel', onWindowPointerUp)
+  window.addEventListener('pointercancel', onWindowPointerCancel)
+  window.addEventListener('lostpointercapture', onWindowPointerCancel)
   window.addEventListener('keydown', onWindowKeydown, true)
 }
 
 function removeWindowListeners(): void {
   window.removeEventListener('pointermove', onWindowPointerMove)
   window.removeEventListener('pointerup', onWindowPointerUp)
-  window.removeEventListener('pointercancel', onWindowPointerUp)
+  window.removeEventListener('pointercancel', onWindowPointerCancel)
+  window.removeEventListener('lostpointercapture', onWindowPointerCancel)
   window.removeEventListener('keydown', onWindowKeydown, true)
 }
 
@@ -424,10 +426,31 @@ function cancelGesture(): void {
   removeWindowListeners()
 }
 
-/** 手势取消（Esc / pointercancel）：不提交。 */
+/** 手势取消（Esc / pointercancel / 丢失捕获 / 卸载）：不提交，定位会话只取消一次。 */
 function abortGesture(): void {
-  controller.cancelMarkerDrag()
+  const active = gesture.value
+  if (active === null) {
+    return
+  }
+  if (active.kind === 'marker') {
+    controller.cancelMarkerDrag()
+  } else if (active.kind === 'scrub') {
+    controller.cancelScrub()
+  }
   cancelGesture()
+}
+
+function onWindowPointerCancel(event: PointerEvent): void {
+  const active = gesture.value
+  if (active === null || event.pointerId !== active.pointerId) {
+    return
+  }
+  // 只有定位会话取消；其余手势沿用原「中断即按松手收尾」语义。
+  if (active.kind !== 'scrub') {
+    onWindowPointerUp(event)
+    return
+  }
+  abortGesture()
 }
 
 function onWindowKeydown(event: KeyboardEvent): void {
@@ -469,7 +492,7 @@ function onWindowPointerMove(event: PointerEvent): void {
   pointer.y = event.clientY
   lastAltKey = event.altKey
   if (active.kind === 'scrub') {
-    controller.seek(timeAtClientX(event.clientX))
+    controller.updateScrub(timeAtClientX(event.clientX))
     return
   }
   if (active.kind === 'marker') {
@@ -706,6 +729,11 @@ function onWindowPointerUp(event: PointerEvent): void {
     return
   }
   cancelGesture()
+  if (active.kind === 'scrub') {
+    // 松手位置即最终定位：没有最后一次 move 也按指针坐标收尾。
+    controller.endScrub(timeAtClientX(event.clientX))
+    return
+  }
   if (active.kind === 'marker') {
     controller.commitMarkerDrag()
     return
@@ -730,8 +758,12 @@ function onWindowPointerUp(event: PointerEvent): void {
 // ── 指针按下（轨道区） ──────────────────────────────────────
 
 function beginScrub(event: PointerEvent, time: number): void {
+  // 已有手势时不再开启第二个定位会话，避免只 begin 不 end。
+  if (gesture.value !== null) {
+    return
+  }
   event.preventDefault()
-  controller.seek(time)
+  controller.beginScrub(time)
   pointer.x = event.clientX
   pointer.y = event.clientY
   beginGesture({ kind: 'scrub', pointerId: event.pointerId })
@@ -1576,6 +1608,10 @@ function trackColorOf(type: string): string {
           :compact="compact"
           :disabled="dragActive"
           @seek="controller.seek($event)"
+          @scrub-start="controller.beginScrub($event)"
+          @scrub-move="controller.updateScrub($event)"
+          @scrub-end="controller.endScrub($event)"
+          @scrub-cancel="controller.cancelScrub()"
           @preview="onRulerPreview"
           @loop-change="onLoopChange"
           @context-menu="onRulerContextMenu"

@@ -32,6 +32,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   seek: [time: number]
+  scrubStart: [time: number]
+  scrubMove: [time: number]
+  scrubEnd: [time: number]
+  scrubCancel: []
   preview: [range: PreviewRange | null]
   loopChange: [start: number | null, end: number | null]
   contextMenu: [event: MouseEvent, time: number]
@@ -146,23 +150,26 @@ const markerItems = computed(() =>
 function addWindowListeners(): void {
   window.addEventListener('pointermove', onWindowPointerMove)
   window.addEventListener('pointerup', onWindowPointerUp)
-  window.addEventListener('pointercancel', onWindowPointerUp)
+  window.addEventListener('pointercancel', onWindowPointerCancel)
+  window.addEventListener('lostpointercapture', onWindowLostPointerCapture)
   window.addEventListener('keydown', onWindowKeydown, true)
 }
 
 function removeWindowListeners(): void {
   window.removeEventListener('pointermove', onWindowPointerMove)
   window.removeEventListener('pointerup', onWindowPointerUp)
-  window.removeEventListener('pointercancel', onWindowPointerUp)
+  window.removeEventListener('pointercancel', onWindowPointerCancel)
+  window.removeEventListener('lostpointercapture', onWindowLostPointerCapture)
   window.removeEventListener('keydown', onWindowKeydown, true)
 }
 
-function beginGesture(next: RulerGesture): void {
+function beginGesture(next: RulerGesture): boolean {
   if (gesture.value !== null) {
-    return
+    return false
   }
   gesture.value = next
   addWindowListeners()
+  return true
 }
 
 function onPointerDown(event: PointerEvent): void {
@@ -181,8 +188,11 @@ function onPointerDown(event: PointerEvent): void {
     })
     return
   }
-  emit('seek', time)
-  beginGesture({ kind: 'scrub', pointerId: event.pointerId })
+  // 一次拖动只开启一个定位会话：起手时间即首帧，松手再 flush 最终坐标。
+  if (!beginGesture({ kind: 'scrub', pointerId: event.pointerId })) {
+    return
+  }
+  emit('scrubStart', time)
 }
 
 function onWindowPointerMove(event: PointerEvent): void {
@@ -192,7 +202,7 @@ function onWindowPointerMove(event: PointerEvent): void {
   }
   const time = timeAtEvent(event)
   if (active.kind === 'scrub') {
-    emit('seek', time)
+    emit('scrubMove', time)
     return
   }
   if (active.kind === 'preview') {
@@ -233,6 +243,11 @@ function onWindowPointerUp(event: PointerEvent): void {
   }
   gesture.value = null
   removeWindowListeners()
+  if (active.kind === 'scrub') {
+    // 以松手瞬间的指针坐标收尾：没有最后一次 move 也不丢最终位置。
+    emit('scrubEnd', timeAtEvent(event))
+    return
+  }
   if (active.kind === 'preview') {
     const range = active.current
     if (range === null || range.end - range.start < 0.1) {
@@ -255,26 +270,65 @@ function onWindowPointerUp(event: PointerEvent): void {
   }
 }
 
-function onWindowKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') {
-    return
-  }
+/** 取消当前手势（Esc / pointercancel / 丢失捕获 / 卸载）：不提交，定位会话只取消一次。 */
+function cancelActiveGesture(): void {
   const active = gesture.value
   if (active === null) {
     return
   }
-  event.preventDefault()
-  event.stopPropagation()
   if (active.kind === 'preview') {
     emit('preview', active.base)
+  } else if (active.kind === 'scrub') {
+    emit('scrubCancel')
   }
   gesture.value = null
   removeWindowListeners()
 }
 
+function onWindowPointerCancel(event: PointerEvent): void {
+  const active = gesture.value
+  if (active === null || event.pointerId !== active.pointerId) {
+    return
+  }
+  // 只有定位会话取消；marker / Shift 预览 / A-B 沿用原「中断即收尾」语义。
+  if (active.kind === 'scrub') {
+    cancelActiveGesture()
+    return
+  }
+  onWindowPointerUp(event)
+}
+
+function onWindowLostPointerCapture(event: PointerEvent): void {
+  const active = gesture.value
+  if (active === null || event.pointerId !== active.pointerId) {
+    return
+  }
+  if (active.kind === 'scrub') {
+    cancelActiveGesture()
+    return
+  }
+  onWindowPointerUp(event)
+}
+
+function onWindowKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape') {
+    return
+  }
+  if (gesture.value === null) {
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  cancelActiveGesture()
+}
+
 onBeforeUnmount(() => {
+  const active = gesture.value
   removeWindowListeners()
   gesture.value = null
+  if (active !== null && active.kind === 'scrub') {
+    emit('scrubCancel')
+  }
 })
 
 function beginLoopDrag(event: PointerEvent, edge: 'start' | 'end'): void {

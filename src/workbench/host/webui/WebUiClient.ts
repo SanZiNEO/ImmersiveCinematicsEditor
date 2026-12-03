@@ -191,6 +191,21 @@ export class WebUiClient {
     }
     this.opening = true
     try {
+      // 旧 socket 已不可用（CLOSING/CLOSED）却还挂着：它的 onclose 会因 `this.socket !== socket`
+      // 守卫跳过收尾，pending 既不会被拒绝、也不会被新连接回执（id 单调不复用）。
+      // 先关闭旧 socket 并清空它的请求，再开始新连接。
+      const stale = this.socket
+      if (stale !== null) {
+        this.socket = null
+        // 旧 socket 已不可用：先声明断开，让订阅者看到 false→true 跳变（重连后才会重放文档）。
+        this.setConnected(false)
+        this.rejectAllPending('connection closed')
+        try {
+          stale.close()
+        } catch {
+          // ignore
+        }
+      }
       let token = ''
       try {
         const raw = await this.token()

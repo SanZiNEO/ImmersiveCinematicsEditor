@@ -114,8 +114,27 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
     return parseLoadResult(result, '')
   }
 
+  /**
+   * 定位（秒）：必须等到同 `id` 的 `editor.ack`。
+   *
+   * 服务端在 seek 后先推 `playback.state`、再发 ACK，且 ACK 只带 `{op, ok, reason}` 不带位置；
+   * 因此调用方以「ACK 成功 + 请求时间」为准，不能用状态推送判断定位是否完成。
+   * 失败 ACK（`ok:false`）走正常回执通道，必须在这里上抛，不能当成功。
+   */
   async seek(time: number): Promise<void> {
-    await this.client.request<unknown>(WEBUI_MESSAGE.editorSeek, { time })
+    const result = await this.client.request<unknown>(WEBUI_MESSAGE.editorSeek, { time })
+    if (typeof result !== 'object' || result === null || Array.isArray(result)) {
+      throw new Error('editor.seek 回执格式错误')
+    }
+    if (!('ok' in result) || typeof result.ok !== 'boolean') {
+      throw new Error('editor.seek 回执缺少 ok')
+    }
+    if (!result.ok) {
+      const reason = 'reason' in result && typeof result.reason === 'string' && result.reason.length > 0
+        ? result.reason
+        : '服务端拒绝了定位请求'
+      throw new Error(`editor.seek 失败：${reason}`)
+    }
   }
 
   /** `script.list`：脚本页唯一扫描入口的第一跳（只列路径，不递归目录）。 */
