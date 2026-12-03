@@ -17,6 +17,72 @@ function subscribe(channel, listener) {
   }
 }
 
+// ── 本机 MCP 自动化桥 ──────────────────────────────────────
+//
+// 主进程把回环 HTTP 请求经 `automation:request` 送到这里；页面通过
+// `workbench.automation.install(handler)` 安装业务处理器。只主 frame 可用；
+// 回执带回请求代次，重载后的旧回执由主进程丢弃。
+
+const IS_MAIN_FRAME = typeof process.isMainFrame === 'boolean' ? process.isMainFrame : true
+let automationHandler = null
+let automationGeneration = 0
+
+function automationError(requestId, code, message) {
+  return { version: 1, requestId, ok: false, error: { code, message } }
+}
+
+function installAutomationHandler(handler) {
+  if (!IS_MAIN_FRAME) throw new Error('automation.install 只能在主 frame 调用')
+  if (typeof handler !== 'function') throw new TypeError('automation.install 需要处理函数')
+  automationHandler = handler
+  automationGeneration += 1
+  const generation = automationGeneration
+  ipcRenderer.send('automation:ready')
+  // 同步卸载：只撤销本次注册；之后的 install 即使传入同一个函数也不受影响。
+  return () => {
+    if (automationGeneration !== generation) return
+    automationGeneration += 1
+    automationHandler = null
+    ipcRenderer.send('automation:uninstall')
+  }
+}
+
+if (IS_MAIN_FRAME) {
+  ipcRenderer.on('automation:request', (_event, message) => {
+    if (message === null || typeof message !== 'object') return
+    const requestId = message.requestId
+    const epoch = message.epoch
+    const sequence = message.sequence
+    const reply = (response) => {
+      try {
+        ipcRenderer.send('automation:reply', { requestId, epoch, sequence, response })
+      } catch (error) {
+        console.error('[automation] 回执无法发送', error)
+      }
+    }
+    const handler = automationHandler
+    if (typeof handler !== 'function') {
+      reply(automationError(requestId, 'editor_not_ready', '编辑器尚未安装自动化处理器'))
+      return
+    }
+    let result
+    try {
+      result = handler(message.envelope)
+    } catch (error) {
+      console.error('[automation] 处理请求失败', error)
+      reply(automationError(requestId, 'internal_error', '编辑器自动化处理器失败'))
+      return
+    }
+    Promise.resolve(result).then(
+      (response) => reply(response),
+      (error) => {
+        console.error('[automation] 处理请求失败', error)
+        reply(automationError(requestId, 'internal_error', '编辑器自动化处理器失败'))
+      },
+    )
+  })
+}
+
 const workbench = {
   kind: 'electron',
   platform: PLATFORM,
@@ -80,7 +146,7 @@ const workbench = {
   // 工作区：直接读写 <gameDir>/immersive_cinematics（不经模组）。
   workspace: {
     root: () => ipcRenderer.invoke('workspace:root'),
-    setRoot: (path) => ipcRenderer.invoke('workspace:set-root', path),
+    setRoot: (path, create) => ipcRenderer.invoke('workspace:set-root', path, create),
     listScripts: () => ipcRenderer.invoke('workspace:list-scripts'),
     readScript: (path) => ipcRenderer.invoke('workspace:read-script', path),
     writeScript: (path, text) => ipcRenderer.invoke('workspace:write-script', path, text),
@@ -116,6 +182,17 @@ const workbench = {
 
   // WebUI 握手 token：异步取（主进程每次重读 token 文件，支持令牌轮换）；返回 Promise。
   webuiToken: () => ipcRenderer.invoke('webui:token'),
+
+  // 本机 MCP 自动化：安装业务 handler（接收请求信封、返回响应信封，允许 Promise）。
+  // 未开启 IC_EDITOR_AUTOMATION / IC_EDITOR_TOKEN 时主进程没有监听，但桥保持同形。
+  automation: {
+    install: (handler) => installAutomationHandler(handler),
+    // 独占创建脚本：true = 已创建；false 只表示目标已存在；失败直接 reject。
+    createScript: (relativePath, text) => {
+      if (!IS_MAIN_FRAME) return Promise.reject(new Error('automation.createScript 只能在主 frame 调用'))
+      return ipcRenderer.invoke('automation:create-script', relativePath, text)
+    },
+  },
 }
 
 // 目录 Schema 文件（Issue #1）：独立端口，形状见 src/env.d.ts。

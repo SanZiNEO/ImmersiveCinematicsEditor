@@ -99,6 +99,24 @@ async function boot(): Promise<void> {
   const workbench = new WorkbenchApp()
   await workbench.start()
 
+  // 本机 MCP 直连（仅 Electron 宿主暴露 automation 端口）：业务 handler 用现有实例。
+  const automation = workbench.host.automation
+  let uninstallAutomation: (() => void) | null = null
+  if (automation !== undefined) {
+    const { createAutomationHandler } = await import('../workbench/app/automation/AutomationHandler.ts')
+    const handler = createAutomationHandler({
+      host: 'electron',
+      documents: workbench.documents,
+      catalog: workbench.catalog,
+      schemaCatalog: workbench.schemaCatalog,
+      workspace: workbench.host.workspace,
+      openScript: (path, create) =>
+        workbench.documents.openScript(path, create, automation.createScript),
+      applyWorkspaceRoot: (path, create) => workbench.applyWorkspaceRoot(path, create),
+    })
+    uninstallAutomation = automation.install(handler)
+  }
+
   if (import.meta.env.DEV) {
     ;(window as unknown as WorkbenchDebugWindow).__workbench = workbench
   }
@@ -111,6 +129,8 @@ async function boot(): Promise<void> {
 
   // 关闭窗口前 flush 布局与草稿（04-09）；卸载时释放插件与文档。
   window.addEventListener('pagehide', () => {
+    uninstallAutomation?.()
+    uninstallAutomation = null
     void workbench.dispose()
   })
 }

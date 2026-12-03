@@ -99,6 +99,25 @@ export interface CommitResult {
   warnings: string[]
 }
 
+/** 批事务（08-02 / 08-03）：成功批保持一条历史；失败批只丢弃自己的写入。 */
+export interface DocBatchScope {
+  /** 全部命令成功：结束批事务；批内已产生的撤销项保持不变。 */
+  commit(): void
+  /** 任一命令失败：把文档 / 撤销栈 / 重做栈 / 脏标记还原到批前，批前历史不动。 */
+  rollback(): void
+}
+
+/** 批前状态：`rollback` 据此精确还原，首条即失败时无需任何动作。 */
+interface BatchState {
+  undo: DocSnapshot[]
+  redo: DocSnapshot[]
+  dirty: boolean
+  /** 批内是否有命令提交成功。 */
+  changed: boolean
+  /** 批前文档快照（第一条命令进 `commit` 时取，早于任何写入）。 */
+  firstSnapshot: DocSnapshot | null
+}
+
 /** 文档 store：唯一的写入口。 */
 export class DocStore {
   private catalog: CatalogIndex
@@ -125,6 +144,8 @@ export class DocStore {
   /** 资源存在性检查：资源根 + 注入的存在性解析器；缺省未配置 → 派生层如实跳过。 */
   private resourceRoot: string | null = null
   private resourceExists: ResourceExists | null = null
+  /** 进行中的批事务（08-02 / 08-03）；打开 / 关闭 / 外部同步会作废。 */
+  private activeBatch: BatchState | null = null
 
   constructor(options: DocStoreOptions) {
     this.catalog = options.catalog
@@ -213,6 +234,7 @@ export class DocStore {
     this.undoStack = []
     this.redoStack = []
     this.dirtyFlag = false
+    this.activeBatch = null
     this.breakCoalescing()
     this.revisionCounter += 1
     this.emit('reset')
@@ -242,6 +264,7 @@ export class DocStore {
     }
     this.current = doc
     this.registry.sync(doc, { restore: true })
+    this.activeBatch = null
     const previousSelection = this.session.selection
     this.session.selection = repairSelection(doc, this.registry, previousSelection)
     this.syncSelectionState(previousSelection)
@@ -318,6 +341,10 @@ export class DocStore {
       return { ok: false, error: '没有打开的文档', warnings: [] }
     }
     const snapshot = snapshotOf(doc, this.registry)
+    if (this.activeBatch !== null && this.activeBatch.firstSnapshot === null) {
+      // 批内第一条命令的批前快照就是整批的还原点（早于任何批内写入）。
+      this.activeBatch.firstSnapshot = snapshot
+    }
     let result: ApplyResult
     try {
       result = applyCommand(
@@ -335,6 +362,9 @@ export class DocStore {
     }
 
     this.registry.sync(doc)
+    if (this.activeBatch !== null) {
+      this.activeBatch.changed = true
+    }
     const now = this.now()
     const canCoalesce = coalesceWith !== undefined
       && this.coalesceKey === coalesceWith
@@ -357,6 +387,34 @@ export class DocStore {
     this.recomputeDerived()
     this.emit('commit')
     return { ok: true, warnings: result.warnings }
+  }
+
+  /**
+   * 批事务起点（08-02 / 08-03）。
+   *
+   * 批内每条命令仍逐条走 `commit`（事件 / 修订号 / 合并语义不变）；全部成功时
+   * 共用同一合并串 → 撤销栈只加一个撤销项。任一命令失败时由 `rollback` 收尾：
+   * 只丢弃本批写入，绝不回退批前历史，也不把半截写入留在重做栈里。
+   */
+  beginBatch(): DocBatchScope {
+    const state: BatchState = {
+      undo: [...this.undoStack],
+      redo: [...this.redoStack],
+      dirty: this.dirtyFlag,
+      changed: false,
+      firstSnapshot: null,
+    }
+    this.activeBatch = state
+    return {
+      commit: () => {
+        if (this.activeBatch === state) {
+          this.activeBatch = null
+        }
+      },
+      rollback: () => {
+        this.rollbackBatch(state)
+      },
+    }
   }
 
   /**
@@ -469,6 +527,7 @@ export class DocStore {
     this.undoStack = []
     this.redoStack = []
     this.dirtyFlag = false
+    this.activeBatch = null
     this.breakCoalescing()
     this.emit('reset')
   }
@@ -723,6 +782,37 @@ export class DocStore {
     const preferred = new Map(snapshot.keys.map((entry) => [entry.location, entry.key]))
     this.registry.sync(doc, { restore: true, preferred })
     this.session.selection = repairSelection(doc, this.registry, this.session.selection)
+  }
+
+  /**
+   * 批失败回滚：文档与历史按批前状态精确还原。
+   *
+   * - 批内没有成功提交（首条即失败）：`commit` 已自行还原该命令，历史未动 → no-op；
+   * - 批内有成功提交：用批前快照还原文档，撤销 / 重做栈与脏标记换回批前副本，
+   *   因此失败批既不会被撤销回批前历史之前，也不会留下可重做的半截写入。
+   */
+  private rollbackBatch(state: BatchState): void {
+    if (this.activeBatch !== state) {
+      return
+    }
+    this.activeBatch = null
+    if (!state.changed || this.current === null) {
+      return
+    }
+    const snapshot = state.firstSnapshot
+    if (snapshot === null) {
+      return
+    }
+    const previousSelection = this.session.selection
+    this.restore(snapshot)
+    this.undoStack = state.undo
+    this.redoStack = state.redo
+    this.dirtyFlag = state.dirty
+    this.syncSelectionState(previousSelection)
+    this.breakCoalescing()
+    this.revisionCounter += 1
+    this.recomputeDerived()
+    this.emit('commit')
   }
 
   private pushUndo(snapshot: DocSnapshot): void {

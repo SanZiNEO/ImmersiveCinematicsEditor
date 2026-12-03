@@ -189,7 +189,8 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
   /**
    * 批量提交（08-02 / 08-03）：同一操作的多条命令合成一个撤销项。
    *
-   * 共用同一条合并串身份提交；任一命令失败时撤销整串（回到批前快照），不留半截写入。
+   * 共用同一条合并串身份提交；任一命令失败时只回滚本批（`DocBatchScope`），
+   * 不触碰批前撤销 / 重做历史，也不留下可重做的失败编辑。
    */
   commitBatch(commands: readonly DocCommand[], coalesceWith?: string): CommitOutcome {
     if (commands.length === 0) {
@@ -197,13 +198,12 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
     }
     this.batchSequence += 1
     const key = coalesceWith ?? `batch#${this.batchSequence}`
+    const transaction = this.store.beginBatch()
     const warnings: string[] = []
     for (const command of commands) {
       const result: CommitResult = this.store.commit(command, key)
       if (!result.ok) {
-        if (this.store.canUndo()) {
-          this.store.undo()
-        }
+        transaction.rollback()
         this.store.endCoalescing()
         this.diagnostics.report({
           severity: 'warning',
@@ -219,6 +219,7 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
       }
       warnings.push(...result.warnings)
     }
+    transaction.commit()
     this.store.endCoalescing()
     return { ok: true, warnings }
   }
@@ -623,7 +624,40 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
   async open(path: string): Promise<OpenOutcome> {
     const result: OpenResult = await this.io.open(path)
     this.emit()
-    return result.ok ? { ok: true } : { ok: false, error: result.error ?? '打开失败' }
+    if (!result.ok) {
+      return { ok: false, error: result.error ?? '打开失败' }
+    }
+    this.reportPreviewUnavailable(result.previewError)
+    return { ok: true }
+  }
+
+  /**
+   * 自动化入口：打开相对路径，或在该路径显式创建新脚本。
+   *
+   * `create` 时用注入的独占创建桥写骨架（`false` = 已存在，不覆盖），
+   * 随后走同一条 `open` 发布与状态流程，不再二次保存。
+   */
+  async openScript(
+    path: string,
+    create: boolean,
+    createScript?: (path: string, text: string) => Promise<boolean>,
+  ): Promise<OpenOutcome> {
+    if (path.length === 0) {
+      return { ok: false, error: '缺少脚本路径' }
+    }
+    if (!create) {
+      return this.open(path)
+    }
+    if (createScript === undefined) {
+      return { ok: false, error: '当前宿主不支持独占创建新脚本' }
+    }
+    const result: OpenResult = await this.io.createAt(path, createScript)
+    this.emit()
+    if (!result.ok) {
+      return { ok: false, error: result.error ?? '新建失败' }
+    }
+    this.reportPreviewUnavailable(result.previewError)
+    return { ok: true }
   }
 
   /**
@@ -645,7 +679,11 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
   async newDoc(): Promise<OpenOutcome> {
     const result: OpenResult = await this.io.newDocument()
     this.emit()
-    return result.ok ? { ok: true } : { ok: false, error: result.error ?? '新建失败' }
+    if (!result.ok) {
+      return { ok: false, error: result.error ?? '新建失败' }
+    }
+    this.reportPreviewUnavailable(result.previewError)
+    return { ok: true }
   }
 
   async save(): Promise<SaveOutcome> {
@@ -736,6 +774,19 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
     this.bridge.dispose()
     this.io.dispose()
     this.listeners.clear()
+  }
+
+  /** 文档已可用但预览未启动：以警告呈现，不把预览缺口当成打开失败。 */
+  private reportPreviewUnavailable(previewError: string | undefined): void {
+    if (previewError === undefined) {
+      return
+    }
+    this.diagnostics.report({
+      severity: 'warning',
+      source: 'document',
+      message: '文档已就绪，但预览未启动',
+      detail: previewError,
+    })
   }
 
   private scheduleDraft(): void {

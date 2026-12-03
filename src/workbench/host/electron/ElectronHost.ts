@@ -23,6 +23,7 @@ export function createElectronHost(bridge: WorkbenchBridge): HostPort {
     menu: bridge.menu,
     storage: bridge.storage,
     workspace: bridge.workspace,
+    ...(bridge.automation === undefined ? {} : { automation: bridge.automation }),
     ...(bridge.legacy === undefined ? {} : { legacy: bridge.legacy }),
   }
 }

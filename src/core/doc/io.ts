@@ -12,8 +12,9 @@
  * - `script.save` 没有服务端指纹 / mtime 检查，冲突检测由本模块在保存前用 `script.load` 对比内容 hash；
  * - `editor.pushScript` 的 ack 只表示「已发出」，`PreviewChannel` 会吞掉解析失败；
  *   预览是否真的更新以 `playback.state` / 预览帧为准（`markPreviewPushed` 可由外部在收到状态时调用）。
- * - 打开 / 新建后从 0 秒自动播放：push 失败即中止，不把旧预览当成新文档；
- *   seek 成功后才 play，play 失败如实返回错误。
+ * - 打开 / 新建后从 0 秒自动播放：push 失败只影响预览（文档仍可编辑 / 保存，
+ *   并标记「预览过期」），不把旧预览当成新文档；推送成功后 seek 失败或 play
+ *   失败仍如实返回错误。
  */
 import type { CatalogIndex } from '../schema/index.ts'
 import { sha256Hex } from '../schema/hash.ts'
@@ -61,6 +62,12 @@ export interface OpenResult {
   ok: boolean
   issues: DocIssue[]
   error?: string
+  /**
+   * 文档已可用，但预览未能启动（推送失败 / 未连游戏）的原因。
+   *
+   * 与 `error` 互斥：有 `previewError` 时 `ok` 仍为 true，调用方以警告呈现。
+   */
+  previewError?: string
 }
 
 /**
@@ -233,34 +240,14 @@ export class DocIo {
     this.store.recomputeDerived()
     this.fingerprint = await fingerprintOf(this.transport, loaded.path, this.hash)
 
-    const pushed = await this.push()
-    if (!pushed.ok) {
-      return {
-        ok: false,
-        issues: [],
-        error: `脚本推送失败，未开始播放: ${pushed.reason ?? 'unknown'}`,
-      }
+    const issues: DocIssue[] = [...parsed.issues, ...this.store.derived.localIssues]
+    const started = await this.startPreview()
+    if (!started.ok && !started.unavailable) {
+      return { ok: false, issues, error: started.error }
     }
-    try {
-      await this.transport.seek(0)
-    } catch (error) {
-      return {
-        ok: false,
-        issues: [],
-        error: `定位到 0 秒失败，未开始播放: ${error instanceof Error ? error.message : String(error)}`,
-      }
-    }
-    try {
-      await this.transport.play?.()
-    } catch (error) {
-      return {
-        ok: false,
-        issues: [],
-        error: `自动播放失败: ${error instanceof Error ? error.message : String(error)}`,
-      }
-    }
-
-    return { ok: true, issues: [...parsed.issues, ...this.store.derived.localIssues] }
+    return started.ok
+      ? { ok: true, issues }
+      : { ok: true, issues, previewError: `脚本推送失败，未开始播放: ${started.reason}` }
   }
 
   /** 新建：服务端模板 + 编辑器骨架；新建即脏，不自动保存。 */
@@ -307,33 +294,46 @@ export class DocIo {
     this.fingerprint = null
     this.store.recomputeDerived()
 
-    const pushed = await this.push()
-    if (!pushed.ok) {
-      return {
-        ok: false,
-        issues: this.store.derived.localIssues,
-        error: `脚本推送失败，未开始播放: ${pushed.reason ?? 'unknown'}`,
-      }
+    const issues: DocIssue[] = [...this.store.derived.localIssues]
+    const started = await this.startPreview()
+    if (!started.ok && !started.unavailable) {
+      return { ok: false, issues, error: started.error }
     }
+    return started.ok
+      ? { ok: true, issues }
+      : { ok: true, issues, previewError: `脚本推送失败，未开始播放: ${started.reason}` }
+  }
+
+  /**
+   * 显式创建：按 02 目录生成骨架并在目标路径独占新建，然后走正常 `open`。
+   *
+   * `createScript` 由宿主注入：返回 `false` 表示目标已存在（绝不覆盖）。
+   * 本模块不直接写文件，也不在创建后二次保存。
+   */
+  async createAt(
+    path: string,
+    createScript: (path: string, text: string) => Promise<boolean>,
+  ): Promise<OpenResult> {
+    const skeleton = buildNewDoc(this.catalog)
+    const parsed = parseDoc(skeleton, { metaKeys: this.metaKeys })
+    if (!parsed.ok) {
+      return { ok: false, issues: parsed.issues, error: '新建骨架无法解析（02 目录默认值异常）' }
+    }
+    const text = `${JSON.stringify(serializeDoc(parsed.doc), null, 2)}\n`
+    let created: boolean
     try {
-      await this.transport.seek(0)
+      created = await createScript(path, text)
     } catch (error) {
       return {
         ok: false,
-        issues: this.store.derived.localIssues,
-        error: `定位到 0 秒失败，未开始播放: ${error instanceof Error ? error.message : String(error)}`,
+        issues: [],
+        error: `脚本创建失败: ${error instanceof Error ? error.message : String(error)}`,
       }
     }
-    try {
-      await this.transport.play?.()
-    } catch (error) {
-      return {
-        ok: false,
-        issues: this.store.derived.localIssues,
-        error: `自动播放失败: ${error instanceof Error ? error.message : String(error)}`,
-      }
+    if (!created) {
+      return { ok: false, issues: [], error: `目标脚本已存在，未覆盖: ${path}` }
     }
-    return { ok: true, issues: this.store.derived.localIssues }
+    return this.open(path)
   }
 
   /**
@@ -439,6 +439,42 @@ export class DocIo {
   async playFromZero(): Promise<void> {
     await this.transport.seek(0)
     await this.transport.play?.()
+  }
+
+  /**
+   * 打开 / 新建后的预览启动：推送 → seek(0) → play。
+   *
+   * 推送失败只表示预览不可用（离线 / 游戏未运行）：文档已进入 store，保持可用；
+   * 推送成功后 seek / play 失败仍是真错误，交给调用方如实返回。
+   */
+  private async startPreview(): Promise<
+    | { ok: true }
+    | { ok: false; unavailable: true; reason: string }
+    | { ok: false; unavailable: false; error: string }
+  > {
+    const pushed = await this.push()
+    if (!pushed.ok) {
+      return { ok: false, unavailable: true, reason: pushed.reason ?? 'unknown' }
+    }
+    try {
+      await this.transport.seek(0)
+    } catch (error) {
+      return {
+        ok: false,
+        unavailable: false,
+        error: `定位到 0 秒失败，未开始播放: ${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
+    try {
+      await this.transport.play?.()
+    } catch (error) {
+      return {
+        ok: false,
+        unavailable: false,
+        error: `自动播放失败: ${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
+    return { ok: true }
   }
 
   /** 释放订阅与定时器。 */

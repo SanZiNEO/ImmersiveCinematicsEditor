@@ -36,7 +36,7 @@ export interface WorkspaceDocTransportOptions {
 const NO_PREVIEW = '游戏未运行：脚本已保存到工作区，但无法推送预览'
 
 /** 绝对路径（Windows 盘符 / UNC / POSIX），用于区分工作区相对路径。 */
-function isAbsoluteScriptPath(path: string): boolean {
+export function isAbsoluteScriptPath(path: string): boolean {
   return /^[a-zA-Z]:[\\/]/.test(path)
     || path.startsWith('\\\\')
     || path.startsWith('/')

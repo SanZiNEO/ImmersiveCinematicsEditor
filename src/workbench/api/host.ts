@@ -166,8 +166,13 @@ export interface StoragePort {
 export interface WorkspacePort {
   /** 当前工作区根（`.../immersive_cinematics`）；未设置时为 `null`。 */
   root(): Promise<string | null>
-  /** 记住工作区根（用户选目录后调用）；返回归一化后的根（`.../immersive_cinematics`）。 */
-  setRoot(path: string): Promise<string>
+  /**
+   * 记住工作区根（用户选目录后调用）；返回归一化后的根（`.../immersive_cinematics`）。
+   *
+   * `create` 只决定「目标目录不存在时是否初始化」：省略 = 既有菜单行为（允许初始化）；
+   * `false` = 目标必须已存在，只补齐 / 读取其 `scripts/`；缺失时失败。
+   */
+  setRoot(path: string, create?: boolean): Promise<string>
   /**
    * 递归列出 `scripts/` 下的脚本相对路径（`/` 分隔，相对 `scripts/`）。
    *
@@ -234,6 +239,21 @@ export interface UpdatesPort {
   onState(listener: (state: UpdateState) => void): () => void
 }
 
+/**
+ * 本机 MCP 自动化端口（preload 注入；Web / AUI 没有这一层）。
+ *
+ * 只做信封转发与独占创建，不 import 业务类型，避免 host ↔ automation 的类型环。
+ */
+export interface AutomationHostPort {
+  /** 安装业务 handler（接收 v1 请求信封，返回响应信封，允许 Promise）；返回卸载函数。 */
+  install(handler: (envelope: unknown) => unknown): () => void
+  /**
+   * 当前工作区 `scripts/` 下独占创建：`true` = 已创建；`false` = 目标已存在；
+   * 其他失败直接 reject。缺省表示宿主不支持显式创建。
+   */
+  createScript?(path: string, text: string): Promise<boolean>
+}
+
 /** 宿主能力集合。 */
 export interface HostPort {
   readonly kind: 'electron' | 'browser'
@@ -248,6 +268,7 @@ export interface HostPort {
   readonly menu: MenuPort
   readonly storage: StoragePort
   readonly workspace: WorkspacePort
+  readonly automation?: AutomationHostPort
   readonly legacy?: LegacyMigrationPort
 }
 

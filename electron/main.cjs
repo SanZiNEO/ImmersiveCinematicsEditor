@@ -7,6 +7,7 @@ const path = require('path')
 const { fileURLToPath } = require('url')
 const { createUpdater } = require('./updater.cjs')
 const { scanWorkspace: scanLegacyV3, convertFiles: convertLegacyV3Files } = require('./legacyV3Fs.cjs')
+const { createAutomationTransport, isAutomationEnabled } = require('./automationTransport.cjs')
 
 const APP_TITLE = 'Immersive Cinematics Editor'
 
@@ -83,6 +84,8 @@ let windowStateAdapter = null
 let updater = null
 /** 03：安装前守卫的挂起请求（等渲染层 UnsavedGuard 走完 close 流程）。 */
 let pendingInstall = null
+/** 本机 MCP 自动化传输：仅在 IC_EDITOR_AUTOMATION=1 / 非空 IC_EDITOR_TOKEN 时创建。 */
+let automationTransport = null
 
 /** 经 file 对话框 / 最近项目批准过的路径（shell 端口白名单）。 */
 const approvedShellPaths = new Set()
@@ -285,6 +288,15 @@ function normalizeWorkspaceRootPath(target) {
   return resolved
 }
 
+/** 显式根候选：拒绝 UNC / 设备 / 远程路径；空串返回 null。 */
+function workspaceRootCandidate(raw) {
+  if (typeof raw !== 'string') return null
+  const text = raw.trim()
+  if (text === '' || isRemoteOrDevicePath(text)) return null
+  const root = normalizeWorkspaceRootPath(text)
+  return isRemoteOrDevicePath(root) ? null : root
+}
+
 /** 工作区根：用户显式设置过的优先，其次猜游戏目录旁的默认位置。 */
 function workspaceRootFile() {
   return path.join(userDataDir(), WORKSPACE_MARKER_FILE)
@@ -294,12 +306,12 @@ function workspaceRootFile() {
 async function readWorkspaceRoot() {
   const override = process.env.IC_EDITOR_WORKSPACE
   if (typeof override === 'string' && override.trim() !== '') {
-    return normalizeWorkspaceRootPath(override.trim())
+    return workspaceRootCandidate(override)
   }
   try {
     const raw = JSON.parse(await fsp.readFile(workspaceRootFile(), 'utf8'))
     const root = typeof raw?.root === 'string' ? raw.root.trim() : ''
-    return root === '' ? null : normalizeWorkspaceRootPath(root)
+    return root === '' ? null : workspaceRootCandidate(root)
   } catch {
     return null
   }
@@ -309,7 +321,7 @@ function scriptsDirOf(root) {
   return path.join(root, WORKSPACE_SCRIPTS_DIR)
 }
 
-/** 归一化脚本相对路径：只接受 `scripts/` 下的 .json，拒绝绝对路径与 `..`。 */
+/** 归一化脚本相对路径：只接受 `scripts/` 下的 .json，拒绝绝对路径、`..` 与 Win32 非法字符。 */
 function normalizeScriptRelative(relativePath) {
   if (typeof relativePath !== 'string') return null
   const raw = relativePath.replace(/\\/g, '/').trim()
@@ -318,7 +330,10 @@ function normalizeScriptRelative(relativePath) {
   const segments = raw.split('/')
   for (const segment of segments) {
     if (segment === '' || segment === '.' || segment === '..') return null
-    if (/^[a-zA-Z]:/.test(segment)) return null
+    // 冒号单独拒绝：`a:stream.json` 在 NTFS 上是备用数据流（ADS），不是脚本文件。
+    // 其余 Win32 非法字符与结尾的点 / 空格也会被文件系统静默改写。
+    if (/[<>:"|?*\u0000-\u001f]/.test(segment)) return null
+    if (/[. ]$/.test(segment)) return null
   }
   return segments.join('/')
 }
@@ -335,8 +350,10 @@ function scriptAbsolutePath(root, relativePath) {
   return full
 }
 
-/** 递归列出脚本相对路径（跳过隐藏目录与 .bak/.tmp）；异步遍历，分批让出事件循环。 */
+/** 递归列出脚本相对路径（跳过隐藏目录、链接与 .bak/.tmp）；异步遍历，分批让出事件循环。 */
 async function listScriptFiles(root) {
+  const resolved = await resolveScriptsRoot(root, false)
+  if (resolved.realScripts === null) return []
   const base = scriptsDirOf(root)
   const out = []
   let yieldBudget = 0
@@ -350,6 +367,8 @@ async function listScriptFiles(root) {
     for (const entry of entries) {
       const name = entry.name
       if (name.startsWith('.')) continue
+      // 不跟随 symlink / junction：外部链接可能把遍历带出工作区。
+      if (entry.isSymbolicLink()) continue
       const relative = prefix === '' ? name : `${prefix}/${name}`
       if (entry.isDirectory()) {
         await walk(path.join(dir, name), relative)
@@ -394,6 +413,136 @@ async function requireWorkspaceRoot() {
   const root = await readWorkspaceRoot()
   if (root === null) throw new Error('工作区未设置：请先选择游戏目录')
   return root
+}
+
+/**
+ * 远程 / 设备路径：UNC、`\\?\`、`\\.\`（POSIX 下 `//` 同样拒绝）。
+ * Windows 把 `/` 与 `\` 都当分隔符，混写（`\\/`、`/\`）同样按远程路径处理。
+ */
+function isRemoteOrDevicePath(target) {
+  if (typeof target !== 'string') return false
+  const text = target.trim().replace(/\//g, '\\')
+  return text.startsWith('\\\\')
+}
+
+/**
+ * realpath 后的远程判定：只接受 `\\?\C:\...` 这类本机盘符卷前缀；
+ * UNC、`\\.\`、`\\?\UNC\` / `\\?\GLOBALROOT\` / `\\?\Volume{...}` 等
+ * 未识别的设备前缀一律拒绝。
+ */
+function isRemoteResolvedPath(target) {
+  if (typeof target !== 'string') return false
+  const text = target.trim().replace(/\//g, '\\')
+  if (!text.startsWith('\\\\')) return false
+  return !/^\\\\\?\\[a-zA-Z]:(?:\\|$)/.test(text)
+}
+
+/**
+ * 工作区脚本 I/O 的统一边界错误。exists/read/write/create 遇到链接越界时
+ * 都抛这个 code，调用方不会把「越界」误判成「不存在」。
+ */
+const WORKSPACE_BOUNDARY_CODE = 'EWORKSPACEBOUNDARY'
+
+function workspaceBoundaryError(message) {
+  const error = new Error(message)
+  error.code = WORKSPACE_BOUNDARY_CODE
+  return error
+}
+
+/** 从目标路径向上找最近一个已存在目录（用于 realpath 越界检查）。 */
+async function nearestExistingDirectory(target) {
+  let current = path.resolve(target)
+  while (true) {
+    try {
+      const stat = await fsp.stat(current)
+      if (stat.isDirectory()) return current
+      throw new Error(`工作区: 路径的上级不是目录 ${current}`)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+      const parent = path.dirname(current)
+      if (parent === current) return null
+      current = parent
+    }
+  }
+}
+
+/**
+ * 解析工作区 scripts 的真实根：
+ * - root / scripts 都经 realpath；
+ * - scripts 必须在 root 内，拒绝 symlink / junction 把脚本目录引到工作区外；
+ * - scripts 或 root 缺失：create 时建立，只读时返回 `realScripts: null`（等价于没有脚本）。
+ */
+async function resolveScriptsRoot(root, create) {
+  if (isRemoteOrDevicePath(root)) {
+    throw workspaceBoundaryError('工作区: 不支持远程或设备路径')
+  }
+  let realRoot
+  try {
+    realRoot = await fsp.realpath(root)
+  } catch (error) {
+    if (error?.code !== 'ENOENT' || !create) {
+      if (error?.code === 'ENOENT') return { realRoot: null, realScripts: null, scriptsRoot: scriptsDirOf(root) }
+      throw error
+    }
+    await fsp.mkdir(root, { recursive: true })
+    realRoot = await fsp.realpath(root)
+  }
+  if (isRemoteResolvedPath(realRoot)) {
+    throw workspaceBoundaryError('工作区: 解析后的根指向远程路径')
+  }
+  const scriptsRoot = scriptsDirOf(root)
+  let realScripts
+  try {
+    realScripts = await fsp.realpath(scriptsRoot)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+    if (!create) return { realRoot, realScripts: null, scriptsRoot }
+    await fsp.mkdir(scriptsRoot, { recursive: true })
+    realScripts = await fsp.realpath(scriptsRoot)
+  }
+  if (!isInsidePath(realRoot, realScripts)) {
+    throw workspaceBoundaryError('工作区: scripts 目录经链接越出工作区')
+  }
+  return { realRoot, realScripts, scriptsRoot }
+}
+
+/**
+ * read / write / exists / create / remove 共用的脚本路径解析：
+ * 先做相对路径归一化，再把目标父目录与已存在目标经 realpath 收束到真实 scripts/。
+ * write 会建立父目录；只读不创建任何目录。
+ */
+async function resolveScriptFile(root, relativePath, write) {
+  const file = scriptAbsolutePath(root, relativePath)
+  const { realScripts } = await resolveScriptsRoot(root, write)
+  if (realScripts === null) return { file, realScripts: null }
+
+  const parent = path.dirname(file)
+  const existing = await nearestExistingDirectory(parent)
+  if (existing !== null) {
+    const realExisting = await fsp.realpath(existing)
+    if (!isInsidePath(realScripts, realExisting)) {
+      throw workspaceBoundaryError('工作区: 脚本路径经链接越出工作区')
+    }
+  }
+  if (write) {
+    await fsp.mkdir(parent, { recursive: true })
+    const realParent = await fsp.realpath(parent)
+    if (!isInsidePath(realScripts, realParent)) {
+      throw workspaceBoundaryError('工作区: 脚本路径经链接越出工作区')
+    }
+  }
+
+  // 已存在的目标本身也必须是真实 scripts/ 内文件：read/exists 不能跟随外部链接。
+  let realTarget = null
+  try {
+    realTarget = await fsp.realpath(file)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  if (realTarget !== null && !isInsidePath(realScripts, realTarget)) {
+    throw workspaceBoundaryError('工作区: 脚本路径经链接越出工作区')
+  }
+  return { file, realScripts }
 }
 
 // ── 目录 Schema 导入（Issue #1）──────────────────────────────
@@ -1296,6 +1445,9 @@ function createWindow() {
   closeConfirmed = false
   quitRequested = false
 
+  // 自动化传输跟随窗口页面：重载 / 崩溃 / 新窗口都会切代次，旧回执不再可信。
+  if (automationTransport !== null) automationTransport.attach(win)
+
   adapter.attach(win)
   adapter.observeScreens()
   if (resolved.maximized) win.maximize()
@@ -1689,18 +1841,43 @@ function registerIpcHandlers() {
   // ── 工作区（脚本/资源直读直写）────────────────────────────
   handleMain('workspace:root', async () => readWorkspaceRoot())
 
-  handleMain('workspace:set-root', async (target) => {
+  handleMain('workspace:set-root', async (target, create) => {
+    // IC_EDITOR_WORKSPACE 固定了工作区：此时写 marker 永远不会被 readWorkspaceRoot 采用，
+    // 只会留下与实际生效工作区不一致的旧记录，因此在任何目录/文件变更前直接拒绝。
+    const pinnedWorkspace = process.env.IC_EDITOR_WORKSPACE
+    if (typeof pinnedWorkspace === 'string' && pinnedWorkspace.trim() !== '') {
+      throw new Error('工作区: IC_EDITOR_WORKSPACE 已固定工作区，不能从界面修改')
+    }
     if (typeof target !== 'string' || !path.isAbsolute(target)) {
       throw new Error('工作区: 必须是绝对路径')
     }
+    if (isRemoteOrDevicePath(target)) {
+      throw new Error('工作区: 不支持远程或设备路径')
+    }
     // 接受两种选择：`immersive_cinematics` 本身，或它所在的那一层目录。
     const direct = normalizeWorkspaceRootPath(target)
+    if (isRemoteOrDevicePath(direct)) {
+      throw new Error('工作区: 不支持远程或设备路径')
+    }
+    // create=false：只允许打开已存在的目标目录，不替作者初始化缺失目录。
+    if (create === false) {
+      let stat
+      try {
+        stat = await fsp.stat(direct)
+      } catch {
+        throw new Error('工作区: 目录不存在；create:true 才能初始化')
+      }
+      if (!stat.isDirectory()) {
+        throw new Error('工作区: 目录不存在；create:true 才能初始化')
+      }
+    }
     const nested = path.join(direct, WORKSPACE_DIR_NAME)
     const root = path.basename(direct).toLowerCase() === WORKSPACE_DIR_NAME
       ? direct
       : await storageEntryExists(scriptsDirOf(direct)) ? direct
         : nested
-    await fsp.mkdir(scriptsDirOf(root), { recursive: true })
+    // 写入 marker 前就确认真实 scripts 仍在工作区内；远程 / 链接越界直接拒绝。
+    await resolveScriptsRoot(root, true)
     await writeJsonAtomicAsync(workspaceRootFile(), { root })
     return root
   })
@@ -1723,7 +1900,7 @@ function registerIpcHandlers() {
 
   handleMain('workspace:read-script', async (relativePath) => {
     const root = await requireWorkspaceRoot()
-    const file = scriptAbsolutePath(root, relativePath)
+    const { file } = await resolveScriptFile(root, relativePath, false)
     try {
       const text = await fsp.readFile(file, 'utf8')
       const stat = await fsp.stat(file)
@@ -1738,9 +1915,8 @@ function registerIpcHandlers() {
   handleMain('workspace:write-script', async (relativePath, text) => {
     if (typeof text !== 'string') throw new Error('工作区: 内容必须是字符串')
     const root = await requireWorkspaceRoot()
-    const file = scriptAbsolutePath(root, relativePath)
+    const { file } = await resolveScriptFile(root, relativePath, true)
     // 脚本是用户作品：原子写但不留 .bak。
-    await fsp.mkdir(path.dirname(file), { recursive: true })
     const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
     try {
       await fsp.writeFile(tmp, text, 'utf8')
@@ -1755,9 +1931,34 @@ function registerIpcHandlers() {
     }
   })
 
+  // 自动化新建：独占创建（wx）绝不覆盖；false 只表示目标已存在。
+  // 路径与 workspace:write-script 共用同一套相对路径归一化与 scripts/ 边界。
+  handleMain('automation:create-script', async (relativePath, text) => {
+    if (typeof text !== 'string') throw new Error('工作区: 内容必须是字符串')
+    const root = await requireWorkspaceRoot()
+    const { file } = await resolveScriptFile(root, relativePath, true)
+    let handle
+    try {
+      handle = await fsp.open(file, 'wx')
+    } catch (error) {
+      if (error?.code === 'EEXIST' || error?.code === 'EISDIR') return false
+      throw error
+    }
+    try {
+      await handle.writeFile(text, 'utf8')
+      await handle.sync()
+    } catch (error) {
+      await handle.close().catch(() => undefined)
+      await fsp.unlink(file).catch(() => undefined)
+      throw error
+    }
+    await handle.close()
+    return true
+  })
+
   handleMain('workspace:remove-script', async (relativePath) => {
     const root = await requireWorkspaceRoot()
-    const file = scriptAbsolutePath(root, relativePath)
+    const { file } = await resolveScriptFile(root, relativePath, false)
     try {
       await fsp.unlink(file)
     } catch (error) {
@@ -1771,11 +1972,18 @@ function registerIpcHandlers() {
   })
 
   handleMain('workspace:script-exists', async (relativePath) => {
+    let root
+    try {
+      root = await requireWorkspaceRoot()
+    } catch {
+      return false
+    }
     let file
     try {
-      const root = await requireWorkspaceRoot()
-      file = scriptAbsolutePath(root, relativePath)
-    } catch {
+      file = (await resolveScriptFile(root, relativePath, false)).file
+    } catch (error) {
+      // 链接越界 / 远程工作区是边界错误，不能伪装成「不存在」。
+      if (error?.code === WORKSPACE_BOUNDARY_CODE) throw error
       return false
     }
     return storageEntryExists(file)
@@ -1816,6 +2024,20 @@ app.whenReady().then(() => {
   installSecurity()
   registerIpcHandlers()
   approveRecentProjectPaths()
+
+  // 本机 MCP 自动化：先注册 IPC 再建窗口，避免页面 preload 的 install 先于监听。
+  // IC_EDITOR_TOKEN 只作显式启动信号；HTTP 凭证始终是 transport 内每实例随机 Bearer。
+  if (isAutomationEnabled()) {
+    const transport = createAutomationTransport({
+      userDataDir: userDataDir(),
+      isTrustedSender: (event) => isMainSender(event),
+    })
+    automationTransport = transport
+    transport.start().catch((error) => {
+      console.error('[automation] 启动本机 MCP 服务失败', error)
+    })
+  }
+
   applyApplicationMenu()
   createWindow()
   // 更新：启动后 5 s 首查、之后每 4 小时一次；未打包时 start() 直接落 unavailable。
@@ -1832,6 +2054,10 @@ app.on('before-quit', () => {
 })
 
 app.on('will-quit', () => {
+  if (automationTransport !== null) {
+    automationTransport.stop()
+    automationTransport = null
+  }
   if (updater !== null) {
     updater.dispose()
     updater = null

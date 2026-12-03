@@ -519,8 +519,224 @@ async function checkWorkspaceDocTransport(): Promise<void> {
     && offline.previewConnected() === false)
 }
 
+/** 可拨动的文档传输：验证离线 open/new 与显式创建（不依赖模组）。 */
+class LifecycleTransport implements DocTransport, ValidationTransport {
+  readonly files = new Map<string, string>()
+  pushes = 0
+  saves = 0
+  plays = 0
+  readonly seeks: number[] = []
+  pushOk = false
+  pushReason = '游戏未运行：无法推送预览'
+  seekFails = false
+
+  async load(path: string): Promise<{ path: string; doc: JsonValue }> {
+    const text = this.files.get(path)
+    if (text === undefined) {
+      throw new Error(`script.load 失败：${path} 不存在`)
+    }
+    return { path, doc: JSON.parse(text) as JsonValue }
+  }
+
+  async loadRaw(path: string): Promise<string> {
+    const text = this.files.get(path)
+    if (text === undefined) {
+      throw new Error(`script.load 失败：${path} 不存在`)
+    }
+    return text
+  }
+
+  async save(path: string, doc: JsonObject): Promise<{ path: string }> {
+    this.saves += 1
+    this.files.set(path, JSON.stringify(doc))
+    return { path }
+  }
+
+  async validate(): Promise<ServerValidateResult> {
+    return { ok: true, issues: [] }
+  }
+
+  async pushScript(): Promise<{ ok: boolean; reason?: string }> {
+    this.pushes += 1
+    return this.pushOk ? { ok: true } : { ok: false, reason: this.pushReason }
+  }
+
+  async newScript(): Promise<{ path: string; doc: JsonValue }> {
+    return { path: 'untitled-1.json', doc: { meta: {}, timeline: { tracks: [] } } }
+  }
+
+  async seek(time: number): Promise<void> {
+    if (this.seekFails) {
+      throw new Error('seek 被拒绝（在线）')
+    }
+    this.seeks.push(time)
+  }
+
+  async play(): Promise<void> {
+    this.plays += 1
+  }
+
+  async exists(path: string): Promise<boolean> {
+    return this.files.has(path)
+  }
+}
+
+/**
+ * 离线文档生命周期：预览推送失败只影响预览，打开 / 新建 / 保存 / 冲突 /
+ * 真错误与显式创建仍按既有语义走。
+ */
+async function checkOfflineDocumentLifecycle(): Promise<void> {
+  const catalog = indexCatalog(buildCatalog('verify-05-offline'))
+  const transport = new LifecycleTransport()
+  transport.files.set('offline.json', JSON.stringify(script('offline')))
+  const diagnostics = new DiagnosticsStore()
+  const service = new DocumentServiceImpl({
+    catalog,
+    transport,
+    diagnostics,
+    pushDebounceMs: 1,
+    validateDebounceMs: 1,
+  })
+
+  const opened = await service.open('offline.json')
+  check('文档服务：离线打开仍可用', opened.ok && service.summary().path === 'offline.json', opened)
+  check('文档服务：离线打开不脏', service.summary().dirty === false)
+  check('文档服务：离线推送失败不 seek/play', transport.seeks.length === 0 && transport.plays === 0)
+  check('文档服务：离线打开标预览过期', service.store.derived.previewStale)
+  check('文档服务：离线打开以警告公示', diagnostics.list().some((item) =>
+    item.severity === 'warning' && item.source === 'document' && item.message.includes('预览')))
+
+  const committed = service.commit({ kind: 'meta.set', key: 'name', value: 'Offline Saved' })
+  check('文档服务：离线打开后可编辑', committed.ok && service.dirty)
+  const saved = await service.save()
+  check('文档服务：离线保存回执并清脏', saved.ok && service.dirty === false
+    && (transport.files.get('offline.json') ?? '').includes('Offline Saved'), saved)
+
+  transport.files.set('offline.json', JSON.stringify(script('external')))
+  service.commit({ kind: 'meta.set', key: 'name', value: 'Again' })
+  const conflict = await service.save()
+  check('文档服务：离线仍检测外部冲突', !conflict.ok && conflict.reason === 'conflict', conflict)
+
+  const missing = await service.open('missing.json')
+  check('文档服务：加载失败仍是真错误', !missing.ok && typeof missing.error === 'string', missing)
+
+  transport.files.set('online.json', JSON.stringify(script('online')))
+  transport.pushOk = true
+  transport.seekFails = true
+  const seekFailed = await service.open('online.json')
+  check('文档服务：推送成功后 seek 失败仍报错', !seekFailed.ok && String(seekFailed.error).includes('0 秒'), seekFailed)
+  transport.seekFails = false
+  transport.pushOk = false
+
+  const created = await service.newDoc()
+  check('文档服务：离线新建仍可用且脏', created.ok && service.dirty, created)
+  check('文档服务：离线新建不 seek/play', transport.seeks.length === 0 && transport.plays === 0)
+  check('文档服务：离线新建标预览过期', service.store.derived.previewStale)
+
+  const createCalls = new Map<string, number>()
+  const createScript = async (path: string, text: string): Promise<boolean> => {
+    createCalls.set(path, (createCalls.get(path) ?? 0) + 1)
+    if (transport.files.has(path)) {
+      return false
+    }
+    transport.files.set(path, text)
+    return true
+  }
+  const savesBefore = transport.saves
+  const atPath = await service.openScript('auto/new.json', true, createScript)
+  const written = transport.files.get('auto/new.json')
+  check('文档服务：显式创建指定路径成功', atPath.ok && service.summary().path === 'auto/new.json', atPath)
+  check('文档服务：显式创建不二次保存', atPath.ok && transport.saves === savesBefore)
+  const writtenTimeline = written === undefined
+    ? null
+    : (JSON.parse(written) as JsonObject).timeline
+  check('文档服务：显式创建骨架含 7 条轨道', isJsonObject(writtenTimeline)
+    && Array.isArray(writtenTimeline.tracks) && writtenTimeline.tracks.length === 7)
+
+  const overwrite = await service.openScript('auto/new.json', true, createScript)
+  check('文档服务：显式创建不覆盖已存在', !overwrite.ok && createCalls.get('auto/new.json') === 2, overwrite)
+  const reopened = await service.openScript('auto/new.json', false)
+  check('文档服务：create=false 走正常打开已有脚本', reopened.ok && service.summary().path === 'auto/new.json', reopened)
+  const withoutBridge = await service.openScript('auto/other.json', true)
+  check('文档服务：无创建桥时明确报不支持', !withoutBridge.ok
+    && String(withoutBridge.error).includes('不支持'), withoutBridge)
+
+  service.dispose()
+}
+
+/**
+ * 批量提交事务：成功批 = 一个撤销项；失败批不碰批前历史、不留可重做的
+ * 半截写入，首条失败也不撤用户上一笔（automation v1 批量编辑的硬要求）。
+ */
+async function checkBatchRollback(): Promise<void> {
+  const catalog = indexCatalog(buildCatalog('verify-05-batch'))
+  const transport = new LifecycleTransport()
+  transport.files.set('batch.json', JSON.stringify(script('batch')))
+  const service = new DocumentServiceImpl({
+    catalog,
+    transport,
+    diagnostics: new DiagnosticsStore(),
+    pushDebounceMs: 1,
+    validateDebounceMs: 1,
+  })
+  const name = (): JsonValue | undefined => service.store.doc?.meta.name
+  const author = (): JsonValue | undefined => service.store.doc?.meta.author
+
+  const opened = await service.open('batch.json')
+  check('批次：打开基线', opened.ok && name() === 'BATCH' && !service.canUndo, opened)
+
+  const firstFailure = service.commitBatch([{ kind: 'meta.set', key: 'name', value: '' }])
+  check('批次：首条失败不产生历史', !firstFailure.ok && !service.canUndo
+    && !service.canRedo && service.store.undoDepth() === 0, firstFailure)
+  check('批次：首条失败不改文档', name() === 'BATCH' && service.dirty === false)
+
+  const applied = service.commitBatch([
+    { kind: 'meta.set', key: 'name', value: 'Batch Name' },
+    { kind: 'meta.set', key: 'author', value: 'Batch Author' },
+  ])
+  check('批次：成功批是一条历史', applied.ok && service.store.undoDepth() === 1, applied)
+  const saved = await service.save()
+  check('批次：成功批写入并清脏', saved.ok && service.dirty === false
+    && (transport.files.get('batch.json') ?? '').includes('Batch Name'), saved)
+
+  // 首条即失败：不得撤销用户上一笔，也不得把上一笔推到重做栈。
+  const headFailure = service.commitBatch([{ kind: 'meta.set', key: 'name', value: '' }])
+  check('批次：首条失败不撤上一笔', !headFailure.ok && name() === 'Batch Name'
+    && service.store.undoDepth() === 1 && !service.canRedo && service.dirty === false,
+    headFailure)
+
+  // 第二条必须是核心确定的拒绝：meta.author 允许空串，只有 meta.name 的 1~上限长度校验会失败。
+  const rejected = service.commitBatch([
+    { kind: 'meta.set', key: 'name', value: 'Never Applies' },
+    { kind: 'meta.set', key: 'name', value: '' },
+  ])
+  check('批次：中途失败返回拒绝', !rejected.ok, rejected)
+  check('批次：中途失败整批回滚', name() === 'Batch Name' && author() === 'Batch Author',
+    service.store.doc?.meta)
+  check('批次：中途失败不动历史', service.store.undoDepth() === 1
+    && service.canUndo && !service.canRedo)
+  check('批次：中途失败不把文档置脏', service.dirty === false)
+
+  check('批次：撤销一次回到批前', service.undo() && name() === 'BATCH' && service.canRedo)
+  check('批次：成功批可整批重做', service.redo() && name() === 'Batch Name', name())
+
+  // 重做栈在失败批后仍可用：失败批不得清掉用户可重做的历史。
+  service.undo()
+  const preserved = service.commitBatch([{ kind: 'meta.set', key: 'name', value: '' }])
+  check('批次：失败批不清重做栈', !preserved.ok && service.canRedo, preserved)
+  check('批次：失败批后可重做原内容', service.redo() && name() === 'Batch Name', name())
+
+  const empty = service.commitBatch([])
+  check('批次：空批为 no-op', empty.ok && service.store.undoDepth() === 1
+    && name() === 'Batch Name', empty)
+
+  service.dispose()
+}
+
 await checkWorkspaceSource()
 await checkWorkspaceDocTransport()
+await checkOfflineDocumentLifecycle()
+await checkBatchRollback()
 
 await main()
 console.log(`summary ok=${ok} fail=${fail}`)

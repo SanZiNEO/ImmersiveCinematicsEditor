@@ -91,7 +91,7 @@ import { DialogStackImpl } from './DialogStackImpl.ts'
 import { PluginHostImpl } from './PluginHostImpl.ts'
 import { ScriptGraphService } from './ScriptGraphService.ts'
 import { ScriptMutationService } from './ScriptMutationService.ts'
-import { WorkspaceDocTransport } from './WorkspaceDocTransport.ts'
+import { isAbsoluteScriptPath, WorkspaceDocTransport } from './WorkspaceDocTransport.ts'
 import { WorkspaceScriptSource } from './WorkspaceScriptSource.ts'
 import { GraphLayoutStore } from '../../core/graph/layoutStore.ts'
 import { ShellActions } from '../shell/actions.ts'
@@ -133,6 +133,13 @@ class OfflineTransport implements DocTransport, ValidationTransport {
   async exists(): Promise<boolean> {
     return false
   }
+}
+
+/** 工作区根比较键：统一分隔符；Windows 盘符/UNC 路径大小写不敏感。 */
+function workspacePathKey(path: string): string {
+  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  const windows = /^[a-zA-Z]:\//.test(normalized) || normalized.startsWith('//')
+  return windows ? normalized.toLowerCase() : normalized
 }
 
 /** 应用实例。 */
@@ -347,13 +354,7 @@ export class WorkbenchApp {
       status: this.status,
       i18n: this.i18n,
       onWorkspaceChanged: async () => {
-        // 换工作区后：清缓存、重新探测、通知图控制器失效，再主动重扫整图。
-        // 先探活再失效：控制器拿到的事件里 connected 已是新工作区的状态。
-        scriptSource.clear()
-        await scriptSource.probe()
-        await this.graphLayout.resetLayout().catch(() => undefined)
-        this.graph.invalidate('workspace')
-        await this.graph.refresh()
+        await this.refreshWorkspace()
       },
     })
     this.pluginHost = new PluginHostImpl({
@@ -418,6 +419,73 @@ export class WorkbenchApp {
     this.installKeybindings()
     this.wireConnection()
     this.client?.connect()
+  }
+
+  /**
+   * 设置工作区根并复用「打开文件夹」的完整刷新路径。
+   *
+   * `create` 透传给宿主：省略 = 既有菜单行为；自动化显式 `false` 时目标目录必须已存在。
+   * 工作区文档的路径是工作区相对的，换根后不能留下旧根的 working copy：
+   * - 脏文档拒绝切换（自动化入口先给出 `document_dirty`；这里再挡一次 await 期间的变脏）；
+   * - 请求根与当前根不同（含父目录别名）时，先关闭干净的相对路径文档，
+   *   避免 `setRoot` 期间 clean→dirty 后被保留；绝对路径文档指向显式文件，不动；
+   * - 根确认变化后再清一次 `setRoot` 期间 UI 新开的干净相对文档。
+   * 请求根与当前根写法等价（大小写/分隔符）时直接复用，不调 `setRoot`
+   * （固定根环境会拒绝任何 set-root）；父目录别名无法在不触发文件系统的情况下确认，按换根保守处理。
+   */
+  async applyWorkspaceRoot(path: string, create?: boolean): Promise<string> {
+    let previous: string | null = null
+    try {
+      previous = await this.host.workspace.root()
+    } catch {
+      previous = null
+    }
+    // 请求就是当前根（含大小写/分隔符写法差异）：直接复用，不调 setRoot。
+    // 固定根（IC_EDITOR_WORKSPACE）下主进程会拒绝任何 set-root，这里必须先短路。
+    if (previous !== null && workspacePathKey(previous) === workspacePathKey(path)) {
+      return previous
+    }
+    const summary = this.documents.summary()
+    if (summary.path !== null && summary.dirty) {
+      throw new Error('当前脚本有未保存改动；请先保存再切换工作区')
+    }
+    this.closeWorkspaceDocument()
+    const applied = await this.host.workspace.setRoot(path, create)
+    const root = await this.host.workspace.root()
+    // 例如 `IC_EDITOR_WORKSPACE` 固定了根：setRoot 写成功但 root() 不变，
+    // 不能把请求的路径当成已生效的工作区返回给自动化。
+    if (root === null || workspacePathKey(root) !== workspacePathKey(applied)) {
+      throw new Error(`工作区根未能切换：当前仍为 ${root ?? '未设置'}`)
+    }
+    // setRoot 的 await 期间 UI 仍可能打开脚本；若根实际变化，干净的相对文档同样不能跨根保留。
+    if (previous === null || workspacePathKey(previous) !== workspacePathKey(root)) {
+      this.closeWorkspaceDocument()
+    }
+    await this.refreshWorkspace()
+    this.status.notify(this.i18n.t('project.workspaceSet', { path: root }))
+    return root
+  }
+
+  /** 根切换前放弃旧根文档：只处理干净的工作区相对路径（绝对路径文档指向显式文件）。 */
+  private closeWorkspaceDocument(): void {
+    const summary = this.documents.summary()
+    if (summary.path === null || summary.dirty) {
+      return
+    }
+    if (isAbsoluteScriptPath(summary.path)) {
+      return
+    }
+    this.shellActions.closeDocument()
+  }
+
+  /** 换工作区后：清缓存、重新探测、通知图控制器失效，再主动重扫整图。 */
+  private async refreshWorkspace(): Promise<void> {
+    // 先探活再失效：控制器拿到的事件里 connected 已是新工作区的状态。
+    this.scriptSource.clear()
+    await this.scriptSource.probe()
+    await this.graphLayout.resetLayout().catch(() => undefined)
+    this.graph.invalidate('workspace')
+    await this.graph.refresh()
   }
 
   /**
