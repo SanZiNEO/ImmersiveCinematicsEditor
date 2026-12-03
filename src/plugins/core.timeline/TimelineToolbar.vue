@@ -1,20 +1,18 @@
 <script setup lang="ts">
 /**
  * 主轴工具栏（05-10）：工具 / 新建片段 / 新建轨道 / 缩放 / 适配 / 吸附 /
- * 播放头输入 / 标记 / 选择信息 / transport。
+ * 标记 / 选择信息。
  *
  * 窄于 480px 时只留图标（title + aria-label 仍完整）；按钮 disabled 必带原因。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { TrackTypeOption } from './model.ts'
-import { formatSeconds } from './model.ts'
 import type { TimelineTool } from './state.ts'
 
 const props = defineProps<{
   pps: number
   tool: TimelineTool
   snapEnabled: boolean
-  playhead: number
   selectionText: string
   hasTracks: boolean
   hasClips: boolean
@@ -29,9 +27,6 @@ const props = defineProps<{
   trackOptions: readonly TrackTypeOption[]
   addTrackOpen: boolean
   hiddenTracks: readonly { trackId: string; label: string }[]
-  canTransport: boolean
-  transportReason?: string
-  playing: boolean
   /** 事件标记层开关（会话态）。 */
   markersVisible: boolean
   /** 当前事件标记总数。 */
@@ -47,12 +42,8 @@ const emit = defineEmits<{
   zoomIn: []
   zoomOut: []
   fit: []
-  seek: [time: number]
   addMarker: []
   clearMarkers: []
-  play: []
-  pause: []
-  stop: []
   toggleSnap: []
   paste: []
   toggleMarkers: []
@@ -64,65 +55,11 @@ const hiddenRoot = ref<HTMLElement | null>(null)
 const hiddenOpen = ref(false)
 const addTrackPosition = ref<Record<string, string>>({})
 const hiddenPosition = ref<Record<string, string>>({})
-const timeText = ref(formatSeconds(props.playhead))
-const editingTime = ref(false)
 
 const ppsText = computed(() => `${Math.round(props.pps)} px/s`)
 const addTrackTitle = computed(() => (props.addTrackOpen ? '收起轨道类型' : '添加轨道'))
 const addClipTitle = computed(() => props.addClipReason ?? '新建片段（5 秒）')
 const pasteTitle = computed(() => props.pasteReason ?? '粘贴片段到播放头')
-const transportTitle = computed(() => props.transportReason ?? (props.playing ? '暂停' : '播放'))
-
-watch(
-  () => props.playhead,
-  (value) => {
-    if (!editingTime.value) {
-      timeText.value = formatSeconds(value)
-    }
-  },
-)
-
-function commitTime(): void {
-  const value = Number(timeText.value)
-  if (!Number.isFinite(value)) {
-    timeText.value = formatSeconds(props.playhead)
-    return
-  }
-  emit('seek', Math.max(0, value))
-}
-
-function onTimeFocus(): void {
-  editingTime.value = true
-}
-
-function onTimeBlur(): void {
-  editingTime.value = false
-  commitTime()
-}
-
-function onTimeKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Enter') {
-    event.preventDefault()
-    event.stopPropagation()
-    commitTime()
-    editingTime.value = false
-    return
-  }
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    event.stopPropagation()
-    timeText.value = formatSeconds(props.playhead)
-    editingTime.value = false
-    ;(event.currentTarget as HTMLInputElement).blur()
-  }
-}
-
-function onTimeInput(event: Event): void {
-  const target = event.target
-  if (target instanceof HTMLInputElement) {
-    timeText.value = target.value
-  }
-}
 
 /** 工具栏内部是横向滚动容器；弹出菜单用 fixed，避免被裁切。 */
 function positionOf(root: HTMLElement | null): Record<string, string> {
@@ -351,51 +288,6 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <div class="timeline-toolbar__group timeline-toolbar__group--transport timeline-toolbar__group--time" role="group" aria-label="播放头">
-      <input
-        class="timeline-toolbar__time"
-        type="number"
-        step="0.1"
-        min="0"
-        :value="timeText"
-        :aria-label="'播放头时间（秒）'"
-        title="播放头时间（秒）；Enter 跳转"
-        @input="onTimeInput"
-        @focus="onTimeFocus"
-        @blur="onTimeBlur"
-        @keydown="onTimeKeydown"
-      />
-      <span class="timeline-toolbar__unit" aria-hidden="true">s</span>
-    </div>
-
-    <div class="timeline-toolbar__group timeline-toolbar__group--transport" role="group" aria-label="播放控制">
-      <button
-        type="button"
-        class="timeline-toolbar__button"
-        :disabled="!canTransport || playing"
-        aria-label="播放"
-        :title="transportTitle"
-        @click="emit('play')"
-      >
-        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 2.5l9 5.5-9 5.5Z" fill="currentColor" /></svg>
-      </button>
-      <button
-        type="button"
-        class="timeline-toolbar__button"
-        :disabled="!canTransport || !playing"
-        aria-label="暂停"
-        title="暂停"
-        @click="emit('pause')"
-      >
-        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-          <path d="M4.5 3h2.5v10H4.5ZM9 3h2.5v10H9Z" fill="currentColor" />
-        </svg>
-      </button>
-      <button type="button" class="timeline-toolbar__button" :disabled="!canTransport" aria-label="停止" title="停止" @click="emit('stop')">
-        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="4" y="4" width="8" height="8" fill="currentColor" /></svg>
-      </button>
-    </div>
-
     <div class="timeline-toolbar__spacer"></div>
 
     <span class="timeline-toolbar__selection" :title="selectionText">{{ selectionText }}</span>
@@ -544,17 +436,6 @@ onBeforeUnmount(() => {
   order: -0.5;
 }
 
-.timeline-toolbar__group--transport {
-  padding: 0 4px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--bg-raised);
-}
-
-.timeline-toolbar__group--time {
-  gap: 0;
-}
-
 .timeline-toolbar__spacer {
   flex: 1 1 auto;
   min-width: 4px;
@@ -611,30 +492,6 @@ onBeforeUnmount(() => {
   color: var(--text-muted);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
-}
-
-.timeline-toolbar__time {
-  width: 58px;
-  height: 22px;
-  padding: 0 3px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: var(--bg-app);
-  color: var(--text);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-.timeline-toolbar__time:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 0;
-}
-
-.timeline-toolbar__unit {
-  padding: 0 4px 0 2px;
-  color: var(--text-muted);
-  font-size: 10px;
 }
 
 .timeline-toolbar__selection {

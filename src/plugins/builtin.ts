@@ -2,7 +2,7 @@
  * 编译期插件清单（04-01 / 05-13）：唯一入口。
  *
  * 只允许静态 import；不允许运行时扫目录 / 读插件文件夹 / 从网络拉 manifest。
- * 发布构建可通过构建期常量排除 `demo.*`。
+ * `demo.*` 只用于测试，测试直接 import 对应 manifest 显式注入，生产清单不登记。
  */
 import type { PluginManifest } from '../workbench/api/contributions.ts'
 import coreWorkbench from './core.workbench/manifest.ts'
@@ -20,8 +20,6 @@ import coreFlight from './core.flight/manifest.ts'
 import coreGeometry from './core.geometry/manifest.ts'
 import coreSubtitles from './core.subtitles/manifest.ts'
 import coreTemplates from './core.templates/manifest.ts'
-import demoExtra from './demo.extra/manifest.ts'
-import demoKitchenSink from './demo.kitchen-sink/manifest.ts'
 
 /** 全部内置插件（顺序即声明顺序；依赖由 `requires` 决定拓扑）。 */
 export const BUILTIN_PLUGINS: PluginManifest[] = [
@@ -40,6 +38,4 @@ export const BUILTIN_PLUGINS: PluginManifest[] = [
   coreFlight,
   coreGeometry,
   coreSubtitles,
-  demoExtra,
-  demoKitchenSink,
 ]

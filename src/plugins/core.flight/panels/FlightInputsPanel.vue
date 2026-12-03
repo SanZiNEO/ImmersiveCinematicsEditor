@@ -2,7 +2,7 @@
 /**
  * 12-08 飞控九槽输入面板（插件 `core.flight`，面板 `flight.inputs`）。
  *
- * 3×3 固定网格：存最近姿态 / 从片段求值 / 手动编辑 / 清空 / 槽间复制粘贴；
+ * 九槽固定单列（一槽一行）：存最近姿态 / 从片段求值 / 手动编辑 / 清空 / 槽间复制粘贴；
  * 应用前先出 diff（将改字段 + 旧值 + 新值），确认后一次提交、一次撤销。
  * 面板不直接操作文档存储；模板参数 / 路径目标由 12-06 / 12-07 接入同一选择器。
  */
@@ -397,6 +397,7 @@ function oldText(value: unknown): string {
   flex-direction: column;
   height: 100%;
   min-width: 320px;
+  overflow-y: auto;
   background: var(--bg-panel);
   color: var(--text);
   font-size: 12px;
@@ -426,20 +427,22 @@ function oldText(value: unknown): string {
 
 .slot-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
   padding: 8px;
+  flex: 0 0 auto;
 }
 
 .slot-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 2px 8px;
   border: 1px solid var(--border-strong);
   background: var(--bg-raised);
   color: var(--text);
   border-radius: 4px;
-  padding: 6px;
+  padding: 5px 7px;
   cursor: pointer;
   text-align: left;
 }
@@ -453,6 +456,7 @@ function oldText(value: unknown): string {
 }
 
 .slot-no {
+  min-width: 20px;
   font-family: var(--font-mono, monospace);
   font-weight: 600;
 }
@@ -460,20 +464,22 @@ function oldText(value: unknown): string {
 .slot-source {
   font-size: 11px;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 .slot-pose {
+  min-width: 0;
   font-size: 10px;
   color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .detail {
   border-top: 1px solid var(--border);
   padding: 8px;
   display: flex;
+  flex: 0 0 auto;
   flex-direction: column;
   gap: 8px;
 }
@@ -493,28 +499,33 @@ function oldText(value: unknown): string {
 }
 
 .fields {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .field {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
 }
 
 .field span {
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 .field input {
+  width: 100%;
+  min-width: 0;
   border: 1px solid var(--border-strong);
   background: var(--bg-panel);
   color: var(--text);
   border-radius: 4px;
   padding: 3px 6px;
   font-family: var(--font-mono, monospace);
+  box-sizing: border-box;
 }
 
 .actions {

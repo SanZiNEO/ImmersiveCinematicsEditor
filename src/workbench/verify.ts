@@ -1342,29 +1342,34 @@ async function main(): Promise<void> {
 
   // ── 9. 参考插件与 builtin 清单（04-11） ──────────────────────────────
   {
-    // builtin.ts 静态 import 全部真实插件与 demo；Node strip-only 不支持 JSON import，
-    // 所以这里读源码断言「唯一清单」：只有 manifest import + 一个数组。
+    // builtin.ts 是生产清单唯一入口：静态 import 只有 manifest；demo 插件不登记，专项测试自行显式加载。
     const builtinSource = await readWorkbench('../plugins/builtin.ts')
     const valueImports = builtinSource.split('\n').filter((line) => line.startsWith('import ') && !line.startsWith('import type '))
-    const expectedManifests = [
-      './core.workbench/manifest',
-      './core.script-graph/manifest',
-      './core.timeline/manifest',
-      './core.clip-effects/manifest',
-      './core.selection-properties/manifest',
-      './core.behavior/manifest',
-      './core.paths/manifest',
-      './core.transition-panel/manifest',
-      './core.camera-inspect/manifest',
-      './demo.extra/manifest',
-      './demo.kitchen-sink/manifest',
+    // 用生产清单的实际插件 ID 与正式插件的声明顺序全等比较（不过滤实际清单，避免掩盖缺失 / 顺序回归）。
+    const { BUILTIN_PLUGINS } = await import('../plugins/builtin.ts')
+    const builtinIds = BUILTIN_PLUGINS.map((manifest) => manifest.id)
+    const expectedBuiltinIds = [
+      'core.workbench',
+      'core.script-graph',
+      'core.timeline',
+      'core.clip-effects',
+      'core.selection-properties',
+      'core.behavior',
+      'core.transition-panel',
+      'core.camera-inspect',
+      'core.paths',
+      'core.overlay',
+      'core.audio',
+      'core.templates',
+      'core.flight',
+      'core.geometry',
+      'core.subtitles',
     ]
-    // 插件数量随轮次增长（08 新增两个、07 新增 core.paths），这里只断言「清单仍由 builtin.ts 单一维护」：
-    // 每个 value import 都指向 manifest，且已知插件全部在册、core 在前 demo 在后。
-    check('11 builtin.ts 是唯一静态清单（每个 import 都指向 manifest，已知插件全部在册）',
+    check('11 builtin.ts 是唯一静态清单，生产清单与正式插件声明顺序一致',
       valueImports.every((line) => line.includes('/manifest.ts'))
-      && expectedManifests.every((path) => valueImports.some((line) => line.includes(path))), valueImports)
-    check('11 builtin.ts 数组顺序为 core → 05/06/07/08 真实插件 → demo', /BUILTIN_PLUGINS[^=]*=\s*\[\s*coreWorkbench[\s\S]*coreTransitionPanel[\s\S]*coreCameraInspect[\s\S]*demoExtra[\s\S]*demoKitchenSink\s*,?\s*\]/.test(builtinSource), builtinSource.slice(0, 500))
+      && builtinIds.join(',') === expectedBuiltinIds.join(','), { valueImports, builtinIds })
+    check('11 生产清单不含 demo.kitchen-sink / demo.extra',
+      !builtinIds.includes('demo.kitchen-sink') && !builtinIds.includes('demo.extra'), builtinIds)
 
     const demoManifestSource = [
       await readFile(new URL('../plugins/demo.kitchen-sink/manifest.ts', WORKBENCH_DIR), 'utf8'),

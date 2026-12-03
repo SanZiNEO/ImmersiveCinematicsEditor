@@ -9,4 +9,9 @@
  * 值必须是 string 且 trim 非空；新增条目必须过 exemptions-guard.ts 的
  * 类型校验与 probe 反查（“已实现却仍豁免”同样 FAIL）。
  */
-export const GUARD_EXEMPTIONS: Record<string, string> = {}
+export const GUARD_EXEMPTIONS: Record<string, string> = {
+  'G1: demo.extra — 05-13 C13 验收夹具，仅由测试显式注入，不进入生产内置清单':
+    '05-13 C13 验收夹具，仅由测试显式注入，不进入生产内置清单',
+  'G1: demo.kitchen-sink — 04-11 七类贡献验收夹具，manifest 依赖 JSON import，不进入生产内置清单':
+    '04-11 七类贡献验收夹具，manifest 依赖 JSON import，不进入生产内置清单',
+}

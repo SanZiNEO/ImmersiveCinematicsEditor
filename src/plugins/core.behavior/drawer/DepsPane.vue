@@ -119,9 +119,14 @@ const allReferences = computed<FactReference[]>(() => index.value?.references ??
 <style scoped>
 .deps-pane {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  min-height: 0;
   padding: 10px 12px;
+  /* 单列按需打开（替换结构树）时本列自身可滚动，长依赖列表不会被截断。 */
+  overflow-y: auto;
 }
 
 .deps-pane__section {
@@ -165,6 +170,7 @@ const allReferences = computed<FactReference[]>(() => index.value?.references ??
 
 .deps-pane__fact-name {
   font-family: var(--font-mono, monospace);
+  overflow-wrap: anywhere;
 }
 
 .deps-pane__status {
@@ -177,6 +183,7 @@ const allReferences = computed<FactReference[]>(() => index.value?.references ??
   font-family: var(--font-mono, monospace);
   font-size: 10px;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .deps-pane__empty {

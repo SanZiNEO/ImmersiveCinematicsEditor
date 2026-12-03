@@ -5,6 +5,9 @@
  * 固定顺序：触发器 → 规则（每条下挂全部绑定，未绑定规则仍显示）→ 事件（EVENT / MOD_EVENT
  * 分组，组内按片段）。触发器行只做摘要 + 编辑弹窗入口，不出现字段编辑器。
  * 筛选只 dim 不自动选中；展开状态只进会话态。
+ *
+ * `view` 只收窄展示分区：给了就只渲染该分区（单列视图，忽略折叠态，由上层页签负责切换），
+ * 缺省时保持原样渲染三组。视图不参与筛选 / 绑定候选判断，任何分区都展示同一份完整行。
  */
 import { computed } from 'vue'
 import type { RecordRef } from '../../../features/behavior/shared.ts'
@@ -21,6 +24,8 @@ const props = defineProps<{
   /** 仅 dim 不匹配项；不自动选中。 */
   onlyMatch: boolean
   expanded: ReadonlySet<string>
+  /** 单视图模式；缺省保留原有三组折叠渲染，供其他调用方兼容。 */
+  view?: 'triggers' | 'rules' | 'events'
 }>()
 
 const emit = defineEmits<{
@@ -77,18 +82,23 @@ function selectedClass(ref: RecordRef): string {
 }
 
 const dimmed = computed(() => props.onlyMatch && props.filter.trim().length > 0)
+const viewMode = computed(() => props.view !== undefined)
+
+function groupVisible(group: 'triggers' | 'rules' | 'events'): boolean {
+  return props.view === undefined || props.view === group
+}
 </script>
 
 <template>
   <div class="behavior-tree" :class="{ 'behavior-tree--dim-filter': dimmed }">
     <!-- 触发器 -->
-    <div class="tree-group">
-      <button type="button" class="tree-group__head" @click="toggleGroup(GROUPS.trigger)">
+    <div v-if="groupVisible('triggers')" class="tree-group">
+      <button v-if="!viewMode" type="button" class="tree-group__head" @click="toggleGroup(GROUPS.trigger)">
         <span>{{ isOpen(GROUPS.trigger) ? '▾' : '▸' }}</span>
         <span>触发器</span>
         <span class="tree-group__count">{{ model.triggers.length }}</span>
       </button>
-      <div v-if="isOpen(GROUPS.trigger)" class="tree-group__body">
+      <div v-if="viewMode || isOpen(GROUPS.trigger)" class="tree-group__body">
         <p v-if="model.triggers.length === 0" class="tree-empty">脚本只能被命令或其他脚本启动。</p>
         <div
           v-for="row in model.triggers"
@@ -108,13 +118,13 @@ const dimmed = computed(() => props.onlyMatch && props.filter.trim().length > 0)
     </div>
 
     <!-- 规则 -->
-    <div class="tree-group">
-      <button type="button" class="tree-group__head" @click="toggleGroup(GROUPS.rule)">
+    <div v-if="groupVisible('rules')" class="tree-group">
+      <button v-if="!viewMode" type="button" class="tree-group__head" @click="toggleGroup(GROUPS.rule)">
         <span>{{ isOpen(GROUPS.rule) ? '▾' : '▸' }}</span>
         <span>规则</span>
         <span class="tree-group__count">{{ model.rules.length }}</span>
       </button>
-      <div v-if="isOpen(GROUPS.rule)" class="tree-group__body">
+      <div v-if="viewMode || isOpen(GROUPS.rule)" class="tree-group__body">
         <p v-if="model.rules.length === 0" class="tree-empty">播放期间没有条件行为。</p>
         <div
           v-for="rule in model.rules"
@@ -145,13 +155,13 @@ const dimmed = computed(() => props.onlyMatch && props.filter.trim().length > 0)
     </div>
 
     <!-- 事件 -->
-    <div class="tree-group">
-      <button type="button" class="tree-group__head" @click="toggleGroup(GROUPS.event)">
+    <div v-if="groupVisible('events')" class="tree-group">
+      <button v-if="!viewMode" type="button" class="tree-group__head" @click="toggleGroup(GROUPS.event)">
         <span>{{ isOpen(GROUPS.event) ? '▾' : '▸' }}</span>
         <span>事件</span>
         <span class="tree-group__count">{{ model.events.length }}</span>
       </button>
-      <div v-if="isOpen(GROUPS.event)" class="tree-group__body">
+      <div v-if="viewMode || isOpen(GROUPS.event)" class="tree-group__body">
         <p v-if="model.events.length === 0" class="tree-empty">片段时间点不发送事件。</p>
         <div v-for="group in model.eventGroups" :key="`${group.trackType}:${group.clipKey}`" class="tree-subgroup">
           <p class="tree-subgroup__head">{{ group.trackType }} · {{ group.clipKey }}</p>

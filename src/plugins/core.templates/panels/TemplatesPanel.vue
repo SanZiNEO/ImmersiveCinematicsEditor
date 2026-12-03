@@ -10,7 +10,7 @@
  * 面板不直接操作文档存储：读文档走 `DocumentService.serialize()` 只读快照，
  * 写文档只走 `PanelContext.commands.commit`。
  */
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
 import { CATALOG_SERVICE, DOCUMENT_SERVICE } from '../../../workbench/api/tokens.ts'
@@ -67,7 +67,14 @@ const stopDocumentSubscription = documents.subscribe(() => {
   if (revision !== lastRevision) lastRevision = revision
   tick.value += 1
 })
-onBeforeUnmount(() => stopDocumentSubscription())
+
+let resizeObserver: ResizeObserver | null = null
+
+onBeforeUnmount(() => {
+  stopDocumentSubscription()
+  resizeObserver?.disconnect()
+  resizeObserver = null
+})
 
 // ── 面板状态 ────────────────────────────────────────────────────────────────
 
@@ -81,6 +88,30 @@ const pendingPlan = shallowRef<GenerationPlan | null>(null)
 const confirmOpen = ref(false)
 const status = ref<{ kind: 'info' | 'warning' | 'error'; message: string } | null>(null)
 const formRef = ref<HTMLElement | null>(null)
+
+/** 窄栏阈值：低于该宽度时类别页 / 单列内容取代双栏。 */
+const NARROW_MAX_WIDTH = 480
+const rootRef = ref<HTMLElement | null>(null)
+/** 面板宽度：先取布局值避免首帧抖动，挂载后由 ResizeObserver 实测校正。 */
+const rootWidth = ref(ctx.layout.info().width)
+/** 窄栏判定：宽度未知（0）时保持宽态，避免首帧误入类别页。 */
+const narrow = computed(() => rootWidth.value > 0 && rootWidth.value < NARROW_MAX_WIDTH)
+/** 窄栏当前是否已进入某个类别子页（纯 UI 导航状态，不落文档 / 不改 ID）。 */
+const narrowCategoryOpen = ref(false)
+
+onMounted(() => {
+  const element = rootRef.value
+  if (element === null) return
+  const initialWidth = element.clientWidth
+  if (initialWidth > 0) rootWidth.value = initialWidth
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(() => {
+      const width = element.clientWidth
+      if (width > 0) rootWidth.value = width
+    })
+    resizeObserver.observe(element)
+  }
+})
 
 const pickerState = ref<{ open: boolean; paramKey: string; list: boolean }>({
   open: false,
@@ -118,6 +149,9 @@ function selectTemplate(id: string): void {
   pendingPlan.value = null
   confirmOpen.value = false
   status.value = null
+  if (narrow.value && narrowCategoryOpen.value) {
+    void nextTick(() => formRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
+  }
 }
 
 function listTemplatesOfLayer(value: TemplateLayer) {
@@ -129,6 +163,21 @@ function onLayerChange(value: TemplateLayer): void {
   layer.value = value
   const first = listTemplatesOfLayer(value)[0]
   selectTemplate(first?.id ?? '')
+}
+
+/**
+ * 窄栏：进入类别子页。换类别沿用页签切换的重置契约（旧参数 / 确认不泄漏）；
+ * 回到同一类别只恢复视图，保留当前选择与筛选。
+ */
+function openCategory(value: TemplateLayer): void {
+  if (value !== layer.value) onLayerChange(value)
+  narrowCategoryOpen.value = true
+}
+
+/** 窄栏：返回类别页；清掉未确认的计划，类别定位仍由 `layer` 高亮。 */
+function backToCategories(): void {
+  cancelConfirm()
+  narrowCategoryOpen.value = false
 }
 
 // 初始选中第一层第一个模板。
@@ -287,6 +336,7 @@ function applyQuick(row: { def: QuickEffectDef; evaluated: QuickEvaluate }): voi
   pendingPlan.value = null
   confirmOpen.value = false
   status.value = null
+  if (narrow.value) narrowCategoryOpen.value = true
   void nextTick(() => formRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }))
 }
 
@@ -388,7 +438,7 @@ function targetLabel(option: TargetOption): string {
 </script>
 
 <template>
-  <div class="templates-panel">
+  <div ref="rootRef" class="templates-panel">
     <header class="head">
       <strong>{{ ctx.i18n.t('templates.panel.title') }}</strong>
       <span class="muted">{{ ctx.i18n.t('templates.snapshot.targetTypes') }}: {{ def?.targetTrackTypes.join(', ') || '—' }}</span>
@@ -415,8 +465,8 @@ function targetLabel(option: TargetOption): string {
     <div v-if="!docOpen" class="empty">{{ ctx.i18n.t('templates.empty.noDoc') }}</div>
 
     <template v-else>
-      <!-- 层页签 + 搜索 -->
-      <nav class="layers">
+      <!-- 宽栏：层页签 + 搜索（原双栏不变） -->
+      <nav v-if="!narrow" class="layers">
         <button
           v-for="layerOption in LAYERS"
           :key="layerOption"
@@ -430,7 +480,33 @@ function targetLabel(option: TargetOption): string {
         <input v-model="query" type="search" :placeholder="ctx.i18n.t('templates.search.placeholder')" class="search" />
       </nav>
 
-      <div class="body">
+      <!-- 窄栏类别页：单列列出类别，当前类别就地定位 -->
+      <section v-else-if="!narrowCategoryOpen" class="category-index" :aria-label="ctx.i18n.t('templates.category.title')">
+        <h3 class="category-title">{{ ctx.i18n.t('templates.category.title') }}</h3>
+        <button
+          v-for="layerOption in LAYERS"
+          :key="layerOption"
+          type="button"
+          class="category-item"
+          :class="{ active: layer === layerOption }"
+          :aria-current="layer === layerOption ? 'true' : undefined"
+          @click="openCategory(layerOption)"
+        >
+          <span>{{ ctx.i18n.t(`templates.layer.${layerOption}`) }}</span>
+          <span v-if="layer === layerOption" class="category-badge">{{ ctx.i18n.t('templates.category.current') }}</span>
+        </button>
+      </section>
+
+      <!-- 窄栏类别子页：返回 + 当前类别 + 原搜索，内容单列 -->
+      <nav v-else class="layers narrow-nav">
+        <button type="button" class="mini back" @click="backToCategories">
+          {{ ctx.i18n.t('templates.category.back') }}
+        </button>
+        <strong class="narrow-category-title">{{ ctx.i18n.t(`templates.layer.${layer}`) }}</strong>
+        <input v-model="query" type="search" :placeholder="ctx.i18n.t('templates.search.placeholder')" class="search" />
+      </nav>
+
+      <div v-if="!narrow || narrowCategoryOpen" class="body" :class="{ 'body--narrow': narrow }">
         <!-- 模板列表 -->
         <aside class="template-list">
           <p v-if="templates.length === 0" class="empty">{{ ctx.i18n.t('templates.list.empty') }}</p>
@@ -727,12 +803,94 @@ function targetLabel(option: TargetOption): string {
   min-width: 120px;
 }
 
+.narrow-nav {
+  gap: 6px;
+}
+
+.narrow-nav .back {
+  flex: 0 0 auto;
+}
+
+.narrow-nav .narrow-category-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.narrow-nav .search {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 窄栏类别页：单列类别按钮，active 即当前所处类别。 */
+.category-index {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.category-title {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.category-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  color: var(--text);
+  border-radius: 4px;
+  padding: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.category-item.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.category-badge {
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 10px;
+}
+
 .body {
   display: flex;
   flex: 1 1 auto;
   min-height: 0;
   gap: 8px;
   padding: 8px;
+}
+
+/* 窄栏类别子页：模板列表与表单纵向单列，整页一条滚动。 */
+.body--narrow {
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.body--narrow .template-list {
+  width: auto;
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.body--narrow .form {
+  flex: 0 0 auto;
+  overflow: visible;
 }
 
 .template-list {

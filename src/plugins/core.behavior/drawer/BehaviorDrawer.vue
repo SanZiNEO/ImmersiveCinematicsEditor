@@ -4,10 +4,13 @@
  *
  * 职责：
  * - 工具条（新增规则 / 绑定 / 触发器跳转 / 事件跳转、依赖总览、筛选 dim）；
- * - 内部页签：结构（树 + 详情）/ 事件（冻结契约 EventRecordsTab）/ 事实（FactInspectorTab）；
+ * - 四个入口：触发器 / 规则 / 事件（冻结契约 EventRecordsTab）/ 事实（FactInspectorTab）；
+ * - 触发器与规则是独立单列视图：列表在上、详情在下，各自在有限高度内滚动；默认触发器；
+ * - 依赖是同一单列的全宽临时替换视图：工具条全量入口在各入口均可用，详情内另有
+ *   按选中规则 / 绑定的只读依赖入口；显式关闭后回到原视图、原选择与草稿；
  * - 选择模型：按记录身份解析，文档变化致目标消失回落总览；面板选择不写 `state.selection`；
  * - 记录级草稿：同一时间一份，切换记录询问应用 / 放弃 / 取消；应用一次命令、一次撤销；
- * - 跨面板定位：挂载与每次 `onFocus` 各 `takeFocus('behavior-drawer')`，命中只选中。
+ * - 跨面板定位：挂载与每次 `onFocus` 各 `takeFocus('behavior-drawer')`，命中先切入口再选中。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
@@ -20,7 +23,6 @@ import type { DocCommand } from '../../../core/doc/commands.ts'
 import { onFocus, takeFocus, clearFocus } from '../../../features/behavior/focus.ts'
 import type { RecordRef } from '../../../features/behavior/shared.ts'
 import { sameRecordRef } from '../../../features/behavior/shared.ts'
-import { describeEventRecord, type EventRecordNode } from '../../../features/behavior/events.ts'
 import { usePanelRevision } from '../usePanelRevision.ts'
 import {
   buildBehaviorModel,
@@ -35,6 +37,7 @@ import {
 import { cloneBody, type RecordDraft } from './draftStore.ts'
 import { createDefaultRule, duplicateRule as duplicateRuleDefinition } from '../../../features/behavior/rules.ts'
 import { referencesToBinding } from '../../../features/behavior/bindings.ts'
+import { factIndex, type FactReference } from '../../../features/behavior/facts.ts'
 import {
   ruleAddIntent,
   ruleRemoveIntent,
@@ -107,9 +110,14 @@ const docExists = computed(() => root.value !== null)
 
 // ── 会话态（不写 localStorage）─────────────────────────────────────────────────
 
-type Pane = 'structure' | 'events' | 'facts'
-const pane = ref<Pane>('structure')
-const detailMode = ref<'edit' | 'deps'>('edit')
+type Pane = 'triggers' | 'rules' | 'events' | 'facts'
+const pane = ref<Pane>('triggers')
+/** 依赖是同一单列里的临时替换视图：全量只读，或按一条选中记录的只读依赖。 */
+const depsAll = ref(false)
+const depsRecord = ref<RecordRef | null>(null)
+const depsOpen = computed(() => depsAll.value || depsRecord.value !== null)
+/** 事件页首次进入后才挂载；之后只用 v-show 隐藏，保留其选择与局部编辑状态。 */
+const eventsMounted = ref(false)
 const selected = ref<RecordRef | null>(null)
 const filter = ref('')
 const onlyMatch = ref(true)
@@ -129,6 +137,9 @@ const resolved = computed<ResolvedRow | null>(() =>
 // ── 修订回落：目标消失 → 总览，不跳相邻 ──────────────────────────────────────────
 
 watch(revision, () => {
+  if (depsRecord.value !== null && resolveRecord(model.value, depsRecord.value) === null) {
+    depsRecord.value = null
+  }
   if (selected.value === null) return
   if (resolveRecord(model.value, selected.value) === null) {
     selected.value = null
@@ -146,9 +157,35 @@ function consumeFocus(): void {
   if (request === null) return
   const row = resolveRecord(model.value, request.target)
   if (row === null) return
+  revealRecord(request.target)
+  // 同一目标再次定位只切入口，不重开记录，避免把未应用的草稿重置成文档值。
+  if (selected.value !== null && request.target.kind !== 'trigger' && sameRecordRef(selected.value, request.target)) {
+    return
+  }
+  if (request.target.kind === 'trigger') {
+    openTrigger(request.target.identity)
+    return
+  }
   selectRecord(request.target)
-  if (request.target.kind === 'event') pane.value = 'events'
-  if (request.target.kind === 'trigger') openTrigger(request.target.identity)
+}
+
+/** 把给定记录所在的入口切到前台，并关掉临时替换的依赖单列。 */
+function revealRecord(ref: RecordRef): void {
+  closeDeps()
+  if (ref.kind === 'trigger') {
+    pane.value = 'triggers'
+  } else if (ref.kind === 'rule' || ref.kind === 'binding') {
+    pane.value = 'rules'
+  } else if (ref.kind === 'event') {
+    eventsMounted.value = true
+    pane.value = 'events'
+  }
+}
+
+function switchPane(next: Pane): void {
+  pane.value = next
+  if (next === 'events') eventsMounted.value = true
+  closeDeps()
 }
 
 onMounted(() => {
@@ -166,7 +203,6 @@ onBeforeUnmount(() => {
 function openRecord(ref: RecordRef): void {
   draft.value = null
   selected.value = ref
-  detailMode.value = 'edit'
   const row = resolveRecord(model.value, ref)
   if (row === null) return
   if (ref.kind === 'rule') {
@@ -355,7 +391,14 @@ const currentClipKey = computed(() => {
 })
 
 const addRuleDisabled = computed(() => !docExists.value)
-const addBindingDisabled = computed(() => !docExists.value || selectedRuleRow.value === null)
+const addBindingDisabled = computed(
+  () => !docExists.value || pane.value !== 'rules' || selectedRuleRow.value === null,
+)
+const addBindingDisabledReason = computed(() => {
+  if (!docExists.value) return '当前无文档'
+  if (pane.value !== 'rules') return '需切到规则视图并选择一条规则'
+  return '需先选择一条规则'
+})
 const addEventDisabled = computed(() => !docExists.value || currentClipKey.value === null)
 
 function addRule(): void {
@@ -365,8 +408,7 @@ function addRule(): void {
   const ref: RecordRef = { kind: 'rule', id }
   draft.value = { ref, isNew: true, body, dirty: false }
   selected.value = ref
-  pane.value = 'structure'
-  detailMode.value = 'edit'
+  switchPane('rules')
 }
 
 function addBinding(): void {
@@ -377,28 +419,49 @@ function addBinding(): void {
   const ref: RecordRef = { kind: 'binding', id }
   draft.value = { ref, isNew: true, body, dirty: false }
   selected.value = ref
-  pane.value = 'structure'
+  switchPane('rules')
 }
 
 function addTrigger(): void {
   if (!docExists.value) return
+  switchPane('triggers')
   triggerDialog.value = { identity: null, createNew: true }
 }
 
 function addEvent(): void {
   if (addEventDisabled.value) return
-  pane.value = 'events'
+  switchPane('events')
 }
 
-function showOverview(): void {
-  if (draft.value?.dirty) {
-    conflict.value = { active: draft.value, pendingRef: { kind: 'fact', name: 'overview' } }
+function toggleDeps(): void {
+  if (depsOpen.value) {
+    closeDeps()
     return
   }
-  draft.value = null
-  selected.value = null
-  detailMode.value = 'deps'
-  pane.value = 'structure'
+  // 全量依赖是同一单列的全宽临时替换视图，事件 / 事实入口也可用；关闭后回到原入口。
+  if (!docExists.value) return
+  depsAll.value = true
+  depsRecord.value = null
+}
+
+function openAllDeps(): void {
+  if (!docExists.value) return
+  depsAll.value = true
+  depsRecord.value = null
+}
+
+/** 仅由详情内的显式按钮调用：只读挂载选中记录的依赖。 */
+function openSelectedRecordDeps(): void {
+  const ref = selected.value
+  if (ref === null) return
+  if (ref.kind !== 'trigger' && ref.kind !== 'rule' && ref.kind !== 'binding') return
+  depsAll.value = false
+  depsRecord.value = ref
+}
+
+function closeDeps(): void {
+  depsAll.value = false
+  depsRecord.value = null
 }
 
 function jumpTrigger(identity: string): void {
@@ -411,7 +474,10 @@ function openTrigger(identity: string): void {
     ctx.status.notify('触发器不存在', 'warning')
     return
   }
-  selectRecord({ kind: 'trigger', identity })
+  const ref: RecordRef = { kind: 'trigger', identity }
+  switchPane('triggers')
+  // 同一触发器再次打开编辑弹窗时保留已选状态，不重开记录。
+  if (selected.value === null || !sameRecordRef(selected.value, ref)) selectRecord(ref)
   triggerDialog.value = { identity, createNew: false }
 }
 
@@ -421,6 +487,7 @@ function closeTrigger(): void {
 
 function triggerSaved(identity: string): void {
   notice.value = '触发器已保存'
+  switchPane('triggers')
   selectRecord({ kind: 'trigger', identity })
 }
 
@@ -436,10 +503,12 @@ function triggerReordered(from: number, to: number): void {
 }
 
 function locateBinding(bindingId: string): void {
+  switchPane('rules')
   selectRecord({ kind: 'binding', id: bindingId })
 }
 
 function locateRule(ruleId: string): void {
+  switchPane('rules')
   selectRecord({ kind: 'rule', id: ruleId })
 }
 
@@ -459,12 +528,79 @@ function toggleGroup(key: string): void {
 const ruleRow = computed(() => (resolved.value?.ref.kind === 'rule' ? (resolved.value as RuleRow) : null))
 const bindingRow = computed(() => (resolved.value?.ref.kind === 'binding' ? (resolved.value as BindingRow) : null))
 const triggerRow = computed(() => (resolved.value?.ref.kind === 'trigger' ? (resolved.value as TriggerRow) : null))
-const eventRow = computed<EventRecordNode | null>(() =>
-  resolved.value?.ref.kind === 'event' ? (resolved.value as EventRecordNode) : null,
+
+const structureView = computed<'triggers' | 'rules'>(() => (pane.value === 'rules' ? 'rules' : 'triggers'))
+/** 依赖单列打开、或处于事件 / 事实入口时，筛选没有作用对象。 */
+const treeVisible = computed(
+  () => (pane.value === 'triggers' || pane.value === 'rules') && !depsOpen.value,
 )
 
-function eventSummary(): string {
-  return eventRow.value === null ? '' : describeEventRecord(eventRow.value)
+/** 选择仍然只有一份；只在当前入口包含它时渲染详情，避免跨入口误导。 */
+const selectionInView = computed(() => {
+  const ref = selected.value
+  if (ref === null) return false
+  if (pane.value === 'triggers') return ref.kind === 'trigger'
+  if (pane.value === 'rules') return ref.kind === 'rule' || ref.kind === 'binding'
+  if (pane.value === 'events') return ref.kind === 'event'
+  return ref.kind === 'fact'
+})
+
+const selectedPaneLabel = computed(() => {
+  const ref = selected.value
+  if (ref === null) return ''
+  if (ref.kind === 'trigger') return '触发器'
+  if (ref.kind === 'rule' || ref.kind === 'binding') return '规则'
+  if (ref.kind === 'event') return '事件'
+  return '事实'
+})
+
+const paneLabel = computed(() => {
+  if (pane.value === 'triggers') return '触发器'
+  if (pane.value === 'rules') return '规则'
+  if (pane.value === 'events') return '事件'
+  return '事实'
+})
+
+const depsTitle = computed(() => {
+  const ref = depsRecord.value
+  if (ref === null) return '全部依赖'
+  if (ref.kind === 'rule') return `规则 ${ref.id} 的依赖`
+  if (ref.kind === 'binding') return `绑定 ${ref.id} 的依赖`
+  if (ref.kind === 'trigger') return `触发器 ${ref.identity} 的依赖`
+  return '依赖'
+})
+
+/** 触发器没有 DepsPane 的选中分支，这里只读展示其 requires 事实引用。 */
+const triggerDeps = computed<FactReference[]>(() => {
+  const ref = depsRecord.value
+  const currentRoot = root.value
+  if (ref === null || ref.kind !== 'trigger' || currentRoot === null) return []
+  const row = model.value.triggerByIdentity.get(ref.identity)
+  if (row === undefined) return []
+  const index = factIndex(currentRoot, {
+    scriptIds: model.value.selfScriptId ? new Set([model.value.selfScriptId]) : new Set(),
+    clipIds: model.value.refs.clipIds,
+    bindingIds: model.value.refs.bindingIds,
+    selfScriptId: model.value.selfScriptId,
+  })
+  const prefix = `meta.triggers[${row.index}].requires`
+  return index.references.filter((reference) => reference.location.startsWith(prefix))
+})
+
+/** 记录级只读依赖入口：触发器、规则与绑定都从详情内显式点击进入。 */
+const showRecordDepsEntry = computed(
+  () => selectionInView.value && (triggerRow.value !== null || ruleRow.value !== null || bindingRow.value !== null),
+)
+
+const detailTitle = computed(() => {
+  if (ruleRow.value !== null) return `规则 ${ruleRow.value.id}`
+  if (bindingRow.value !== null) return `绑定 ${bindingRow.value.ref.id}`
+  if (triggerRow.value !== null) return `触发器 ${triggerRow.value.identity}`
+  return ''
+})
+
+function revealSelected(): void {
+  if (selected.value !== null) revealRecord(selected.value)
 }
 
 function handleDuplicateRule(): void {
@@ -489,122 +625,151 @@ function handleRemoveBinding(): void {
     <!-- 工具条 -->
     <div class="behavior-drawer__toolbar">
       <div class="behavior-drawer__toolbar-group">
-        <button type="button" :disabled="addRuleDisabled" :title="addRuleDisabled ? '当前无文档' : '新增规则'" @click="addRule">规则</button>
-        <button type="button" :disabled="addBindingDisabled" :title="addBindingDisabled ? (selectedRuleRow === null ? '需先选择一条规则' : '当前无文档') : '新增绑定'" @click="addBinding">绑定</button>
+        <button type="button" :disabled="addRuleDisabled" :title="addRuleDisabled ? '当前无文档' : '新增规则'" @click="addRule">新增规则</button>
+        <button type="button" :disabled="addBindingDisabled" :title="addBindingDisabled ? addBindingDisabledReason : '新增绑定'" @click="addBinding">新增绑定</button>
         <button type="button" :disabled="!docExists" title="在居中弹窗新建触发器" @click="addTrigger">添加触发器</button>
-        <button type="button" :disabled="addEventDisabled" :title="addEventDisabled ? '需先选中一个片段' : '在当前片段新增事件'" @click="addEvent">事件</button>
-        <button type="button" @click="showOverview">依赖总览</button>
+        <button type="button" :disabled="addEventDisabled" :title="addEventDisabled ? '需先选中一个片段' : '在当前片段新增事件'" @click="addEvent">新增事件</button>
+        <button
+          type="button"
+          :disabled="!docExists"
+          :aria-pressed="depsOpen"
+          :title="depsOpen ? '关闭依赖，返回原视图' : !docExists ? '当前无文档' : '在同一单列查看全部依赖'"
+          @click="toggleDeps"
+        >{{ depsOpen ? '关闭依赖' : '依赖总览' }}</button>
       </div>
       <div class="behavior-drawer__toolbar-group">
-        <input v-model="filter" type="search" placeholder="筛选…" class="behavior-drawer__filter" />
-        <label class="behavior-drawer__dim-toggle">
-          <input v-model="onlyMatch" type="checkbox" />
+        <input
+          v-model="filter"
+          type="search"
+          placeholder="筛选…"
+          class="behavior-drawer__filter"
+          :disabled="!treeVisible"
+          :title="treeVisible ? '筛选当前视图' : '当前视图没有可筛选的列表'"
+        />
+        <label class="behavior-drawer__dim-toggle" :title="treeVisible ? '仅高亮匹配项' : '当前视图没有可筛选的列表'">
+          <input v-model="onlyMatch" type="checkbox" :disabled="!treeVisible" />
           仅高亮匹配
         </label>
       </div>
     </div>
 
-    <!-- 内部页签 -->
+    <!-- 入口页签：触发器 / 规则 / 事件 / 事实 -->
     <div class="behavior-drawer__tabs">
-      <button type="button" :class="{ 'behavior-drawer__tab--active': pane === 'structure' }" @click="pane = 'structure'">结构</button>
-      <button type="button" :class="{ 'behavior-drawer__tab--active': pane === 'events' }" @click="pane = 'events'">事件</button>
-      <button type="button" :class="{ 'behavior-drawer__tab--active': pane === 'facts' }" @click="pane = 'facts'">事实</button>
+      <button type="button" :class="{ 'behavior-drawer__tab--active': pane === 'triggers' }" @click="switchPane('triggers')">触发器</button>
+      <button type="button" :class="{ 'behavior-drawer__tab--active': pane === 'rules' }" @click="switchPane('rules')">规则</button>
+      <button type="button" :class="{ 'behavior-drawer__tab--active': pane === 'events' }" @click="switchPane('events')">事件</button>
+      <button type="button" :class="{ 'behavior-drawer__tab--active': pane === 'facts' }" @click="switchPane('facts')">事实</button>
     </div>
 
     <p v-if="notice" class="behavior-drawer__notice">{{ notice }}</p>
 
-    <!-- 结构页签：树 + 详情 -->
-    <div v-if="pane === 'structure'" class="behavior-drawer__structure">
-      <BehaviorTree
-        class="behavior-drawer__tree"
-        :model="model"
-        :selected="selected"
-        :filter="filter"
-        :only-match="onlyMatch"
-        :expanded="expanded"
-        @select="selectRecord"
-        @jump-trigger="jumpTrigger"
-        @toggle="toggleGroup"
-      />
-
-      <div class="behavior-drawer__detail">
-        <div v-if="selected !== null" class="behavior-drawer__detail-mode">
-          <button
-            type="button"
-            :class="{ 'behavior-drawer__mode--active': detailMode === 'edit' }"
-            @click="detailMode = 'edit'"
-          >编辑</button>
-          <button
-            type="button"
-            :class="{ 'behavior-drawer__mode--active': detailMode === 'deps' }"
-            @click="detailMode = 'deps'"
-          >依赖</button>
+    <!-- 依赖：同一单列的全宽临时替换视图；隐藏原入口但不清选择 / 草稿，关闭即回原视图 -->
+    <div v-if="depsOpen" class="behavior-drawer__deps-view">
+      <div class="behavior-drawer__column-head">
+        <span>{{ depsTitle }}</span>
+        <div class="behavior-drawer__head-actions">
+          <button v-if="depsRecord !== null" type="button" @click="openAllDeps">全部依赖</button>
+          <button type="button" @click="closeDeps">返回{{ paneLabel }}</button>
         </div>
+      </div>
+      <DepsPane v-if="depsRecord === null || depsRecord.kind !== 'trigger'" :root="root" :model="model" :selected="depsRecord" />
+      <section v-else class="behavior-drawer__trigger-deps">
+        <p v-if="triggerDeps.length === 0" class="behavior-drawer__empty">该触发器没有外层前置（requires）事实引用。</p>
+        <ul v-else class="behavior-drawer__deps-list">
+          <li v-for="reference in triggerDeps" :key="`${reference.location}:${reference.name}`">
+            <span class="behavior-drawer__deps-name">{{ reference.name }}</span>
+            <span class="behavior-drawer__deps-status">{{ reference.status }}</span>
+            <span class="behavior-drawer__deps-location">{{ reference.location }}</span>
+          </li>
+        </ul>
+      </section>
+    </div>
 
-        <!-- 规则 -->
-        <RuleDetail
-          v-if="ruleRow !== null && detailMode === 'edit'"
-          :row="ruleRow"
-          :draft="draft"
-          :refs="model.refs"
-          :model="model"
-          :judgments="judgments"
-          @apply="onApply"
-          @discard="discardDraft"
-          @duplicate="handleDuplicateRule"
-          @remove="handleRemoveRule"
-          @migrate="handleMigrateRule"
-          @locate-binding="locateBinding"
-        />
-
-        <!-- 绑定 -->
-        <BindingDetail
-          v-else-if="bindingRow !== null && detailMode === 'edit'"
-          :row="bindingRow"
-          :draft="draft"
-          :refs="model.refs"
-          :model="model"
-          :clips="clips"
-          :referrers="bindingReferrers"
-          @apply="onApply"
-          @discard="discardDraft"
-          @remove="handleRemoveBinding"
-          @locate-rule="locateRule"
-        />
-
-        <!-- 触发器摘要 -->
-        <section v-else-if="triggerRow !== null" class="behavior-drawer__readonly">
-          <p class="behavior-drawer__summary">{{ triggerRow.summary }}</p>
-          <button type="button" @click="jumpTrigger(triggerRow.identity)">编辑触发器</button>
-        </section>
-
-        <!-- 事件摘要（只读；字段编辑在事件页签） -->
-        <section v-else-if="eventRow !== null" class="behavior-drawer__readonly">
-          <p class="behavior-drawer__summary">{{ eventSummary() }}</p>
-          <button type="button" @click="pane = 'events'">在事件页签打开</button>
-        </section>
-
-        <!-- 依赖（只读）/ 总览 -->
-        <DepsPane
-          v-else
-          :root="root"
+    <!-- 触发器 / 规则入口：单列竖向，列表在上、详情在下，各自在有限高度内滚动 -->
+    <div v-show="!depsOpen && (pane === 'triggers' || pane === 'rules')" class="behavior-drawer__structure">
+      <div class="behavior-drawer__column">
+        <BehaviorTree
+          class="behavior-drawer__tree"
+          :view="structureView"
           :model="model"
           :selected="selected"
+          :filter="filter"
+          :only-match="onlyMatch"
+          :expanded="expanded"
+          @select="selectRecord"
+          @jump-trigger="jumpTrigger"
+          @toggle="toggleGroup"
         />
+      </div>
+
+      <div class="behavior-drawer__detail-panel">
+        <div v-if="showRecordDepsEntry" class="behavior-drawer__detail-head">
+          <span class="behavior-drawer__detail-title">{{ detailTitle }}</span>
+          <button type="button" title="只读查看该记录的依赖，不离开当前编辑" @click="openSelectedRecordDeps">查看依赖</button>
+        </div>
+
+        <div class="behavior-drawer__detail">
+          <p v-if="selected === null" class="behavior-drawer__empty">从上方选择一条记录查看详情。</p>
+
+          <section v-else-if="!selectionInView" class="behavior-drawer__readonly">
+            <p class="behavior-drawer__summary">选中的{{ selectedPaneLabel }}记录不在当前视图。</p>
+            <button type="button" @click="revealSelected">切到{{ selectedPaneLabel }}</button>
+          </section>
+
+          <!-- 规则 -->
+          <RuleDetail
+            v-else-if="ruleRow !== null"
+            :row="ruleRow"
+            :draft="draft"
+            :refs="model.refs"
+            :model="model"
+            :judgments="judgments"
+            @apply="onApply"
+            @discard="discardDraft"
+            @duplicate="handleDuplicateRule"
+            @remove="handleRemoveRule"
+            @migrate="handleMigrateRule"
+            @locate-binding="locateBinding"
+          />
+
+          <!-- 绑定 -->
+          <BindingDetail
+            v-else-if="bindingRow !== null"
+            :row="bindingRow"
+            :draft="draft"
+            :refs="model.refs"
+            :model="model"
+            :clips="clips"
+            :referrers="bindingReferrers"
+            @apply="onApply"
+            @discard="discardDraft"
+            @remove="handleRemoveBinding"
+            @locate-rule="locateRule"
+          />
+
+          <!-- 触发器摘要 -->
+          <section v-else-if="triggerRow !== null" class="behavior-drawer__readonly">
+            <p class="behavior-drawer__summary">{{ triggerRow.summary }}</p>
+            <button type="button" @click="jumpTrigger(triggerRow.identity)">编辑触发器</button>
+          </section>
+
+          <p v-else class="behavior-drawer__empty">当前视图没有可显示的选中记录。</p>
+        </div>
       </div>
     </div>
 
-    <!-- 事件页签（冻结契约，另一位代理落盘） -->
+    <!-- 事件入口（冻结契约，另一位代理落盘）；首次进入后保持挂载，仅隐藏 -->
     <EventRecordsTab
-      v-else-if="pane === 'events'"
+      v-if="eventsMounted"
+      v-show="!depsOpen && pane === 'events'"
       :doc-revision="revision"
       :selected="selected"
       @select="selectRecord"
       @open-clip="openClip"
     />
 
-    <!-- 事实页签（冻结契约，另一位代理落盘） -->
-    <FactInspectorTab v-else :doc-revision="revision" />
+    <!-- 事实入口（冻结契约，另一位代理落盘） -->
+    <FactInspectorTab v-if="pane === 'facts' && !depsOpen" :doc-revision="revision" />
 
     <!-- 草稿冲突询问 -->
     <div v-if="conflict !== null" class="behavior-drawer__conflict">
@@ -689,29 +854,123 @@ function handleRemoveBinding(): void {
 .behavior-drawer__structure {
   display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
+  overflow: hidden;
+}
+
+.behavior-drawer__column {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  width: 100%;
+  max-height: 40%;
+  min-height: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.behavior-drawer__column-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+
+.behavior-drawer__head-actions {
+  display: flex;
+  gap: 6px;
 }
 
 .behavior-drawer__tree {
-  width: 42%;
-  min-width: 180px;
-  border-right: 1px solid var(--border);
+  flex: 1;
+  min-height: 0;
+}
+
+.behavior-drawer__detail-panel {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.behavior-drawer__detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.behavior-drawer__detail-title {
+  font-weight: 600;
 }
 
 .behavior-drawer__detail {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
+  min-height: 0;
   overflow-y: auto;
 }
 
-.behavior-drawer__detail-mode {
+.behavior-drawer__deps-view {
   display: flex;
-  gap: 2px;
-  padding: 6px 12px 0;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
 }
 
-.behavior-drawer__mode--active {
-  background: var(--bg-raised);
+.behavior-drawer__trigger-deps {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 10px 12px;
+  overflow-y: auto;
+}
+
+.behavior-drawer__deps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.behavior-drawer__deps-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.behavior-drawer__deps-name {
+  font-family: var(--font-mono, monospace);
+  overflow-wrap: anywhere;
+}
+
+.behavior-drawer__deps-status {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.behavior-drawer__deps-location {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.behavior-drawer__empty {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--text-muted);
 }
 
 .behavior-drawer__readonly {

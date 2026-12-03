@@ -6,8 +6,11 @@
  */
 import type { PluginContext } from '../../workbench/api/context.ts'
 import { registerTimelineCommands } from './commands.ts'
+import { TIMELINE_PREVIEW_TRANSPORT } from './previewTransport.ts'
+import TimelineTransport from './TimelineTransport.vue'
 
 /** 插件激活。 */
 export default function activate(ctx: PluginContext): void {
   registerTimelineCommands(ctx)
+  ctx.services.provide(TIMELINE_PREVIEW_TRANSPORT, { component: TimelineTransport })
 }

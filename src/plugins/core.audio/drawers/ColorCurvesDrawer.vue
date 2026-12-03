@@ -55,13 +55,19 @@ const draft = ref<CurvePoint[]>([])
 const selected = ref<number | null>(null)
 const dragging = ref(false)
 
-watch([sourcePoints, curveKey], () => {
-  draft.value = sourcePoints.value.map((point) => [point[0], point[1]] as CurvePoint)
+watch([sourcePoints, curveKey, clipKey], ([points]) => {
+  draft.value = points.map((point) => [point[0], point[1]] as CurvePoint)
+  // 源点同步即重置选点：外部撤销/改点后不沿用旧索引，片段与通道变更亦然。
   selected.value = null
 }, { immediate: true })
 
 const issues = computed(() => parseCurvePoints(draft.value).issues)
 const polyline = computed(() => curvePolyline(draft.value.length >= 2 ? draft.value : [], 100, 100, 80))
+const selectedPoint = computed<CurvePoint | null>(() => {
+  const index = selected.value
+  if (index === null) return null
+  return draft.value[index] ?? null
+})
 
 const strengthPath = computed(() => curveStrengthPath(curveKey.value))
 const strengthValue = computed(() => {
@@ -115,6 +121,7 @@ function commitDraft(): void {
 const svgRef = ref<SVGSVGElement | null>(null)
 
 function eventPoint(event: PointerEvent): { x: number; y: number } {
+  // 内部坐标系固定为 100×100；近方形画布上按边界矩形归一化，点选/拖动与绘制共用同一坐标。
   const rect = svgRef.value?.getBoundingClientRect()
   if (rect === undefined || rect === null || rect.width <= 0 || rect.height <= 0) {
     return { x: 0, y: 0 }
@@ -256,70 +263,136 @@ const strengthConfig = computed(() => CURVE_STRENGTHS.find((entry) => entry.curv
 
 <template>
   <div class="wf-curves-drawer">
-    <header class="wf-curves-drawer__toolbar">
-      <label class="wf-curves-drawer__field">
-        曲线
-        <select v-model="curveKey">
-          <option v-for="curve in COLOR_CURVES" :key="curve.key" :value="curve.key">{{ curve.label }}</option>
-        </select>
-      </label>
-      <span class="wf-curves-drawer__clip">{{ clipKey ?? '未选片段' }}</span>
-      <button type="button" :disabled="clipKey === null || draft.length < 2" @click="commitDraft">写入定义</button>
-      <button type="button" :disabled="selected === null" @click="removeSelected">删除点</button>
-      <button type="button" :disabled="clipKey === null" @click="useDefault">线性基准（默认 0→0 / 1→1）</button>
-      <button type="button" :disabled="clipKey === null" @click="clearCurve">清空该曲线</button>
+    <header class="wf-curves-drawer__header">
+      <div class="wf-curves-drawer__target">
+        <span class="wf-curves-drawer__eyebrow">当前片段</span>
+        <span class="wf-curves-drawer__clip" :title="clipKey ?? '未选片段'">{{ clipKey ?? '未选片段' }}</span>
+      </div>
+      <div class="wf-curves-drawer__target">
+        <span class="wf-curves-drawer__eyebrow">当前通道</span>
+        <span class="wf-curves-drawer__channel" :title="currentCurve?.label ?? curveKey">
+          {{ currentCurve?.label ?? curveKey }}
+        </span>
+      </div>
     </header>
 
-    <p v-if="clipKey === null" class="wf-curves-drawer__notice">先选一个 CAMERA 或 ADJUST 片段，再编辑曲线。</p>
-    <p v-else-if="!hasCurve" class="wf-curves-drawer__notice">
-      该曲线尚未设置：点“线性基准（默认 0→0 / 1→1）”写入，或直接在网格里点击加点。
-    </p>
+    <div class="wf-curves-drawer__scroll">
+      <div class="wf-curves-drawer__content">
+        <p v-if="clipKey === null" class="wf-curves-drawer__notice">先选一个 CAMERA 或 ADJUST 片段，再编辑曲线。</p>
+        <p v-else-if="!hasCurve" class="wf-curves-drawer__notice">
+          该曲线尚未设置：点“线性基准（默认 0→0 / 1→1）”写入，或直接在网格里点击加点。
+        </p>
 
-    <div class="wf-curves-drawer__body">
-      <div class="wf-curves-drawer__canvas">
-        <svg
-          ref="svgRef"
-          class="wf-curves-drawer__svg"
-          viewBox="0 0 100 100"
-          preserveAspectRatio="none"
-          @pointerdown.self="addPointAt"
-        >
-          <line v-for="step in 9" :key="`gx-${step}`" :x1="step * 10" y1="0" :x2="step * 10" y2="100" class="wf-grid" />
-          <line v-for="step in 9" :key="`gy-${step}`" x1="0" :y1="step * 10" x2="100" :y2="step * 10" class="wf-grid" />
-          <line x1="0" y1="100" x2="100" y2="0" class="wf-diagonal" />
-          <polyline v-if="polyline !== ''" :points="polyline" class="wf-curve" />
-          <circle
-            v-for="(point, index) in draft"
-            :key="`pt-${index}`"
-            :cx="point[0] * 100"
-            :cy="(1 - point[1]) * 100"
-            r="1.6"
-            class="wf-point"
-            :class="{ 'wf-point--active': selected === index }"
-            @pointerdown="startDrag(index, $event)"
-          />
-        </svg>
+        <label class="wf-curves-drawer__channel-field">
+          <span class="wf-curves-drawer__eyebrow">通道</span>
+          <select v-model="curveKey">
+            <option v-for="curve in COLOR_CURVES" :key="curve.key" :value="curve.key">{{ curve.label }}</option>
+          </select>
+        </label>
+
+        <div class="wf-curves-drawer__plot">
+          <svg
+            ref="svgRef"
+            class="wf-curves-drawer__svg"
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            @pointerdown.self="addPointAt"
+          >
+            <line v-for="step in 9" :key="`gx-${step}`" :x1="step * 10" y1="0" :x2="step * 10" y2="100" class="wf-grid" />
+            <line v-for="step in 9" :key="`gy-${step}`" x1="0" :y1="step * 10" x2="100" :y2="step * 10" class="wf-grid" />
+            <line x1="0" y1="100" x2="100" y2="0" class="wf-diagonal" />
+            <polyline v-if="polyline !== ''" :points="polyline" class="wf-curve" />
+            <circle
+              v-for="(point, index) in draft"
+              :key="`pt-${index}`"
+              :cx="point[0] * 100"
+              :cy="(1 - point[1]) * 100"
+              r="1.8"
+              class="wf-point"
+              :class="{ 'wf-point--active': selected === index }"
+              @pointerdown="startDrag(index, $event)"
+            />
+          </svg>
+        </div>
         <p class="wf-curves-drawer__hint">点击空白加点；拖点为 PCHIP 控制点；x 严格递增、y 与点均在 0..1。</p>
-      </div>
 
-      <aside class="wf-curves-drawer__side">
-        <label class="wf-curves-drawer__field">
-          强度（{{ strengthPath }}）
+        <section class="wf-curves-drawer__section">
+          <div class="wf-curves-drawer__section-head">
+            <span class="wf-curves-drawer__section-title">选中点</span>
+            <span class="wf-curves-drawer__meta">
+              {{ selected === null ? `共 ${draft.length} 点` : `第 ${selected + 1} / ${draft.length} 点` }}
+            </span>
+          </div>
+          <div v-if="selectedPoint !== null" class="wf-curves-drawer__point-list">
+            <div class="wf-curves-drawer__point-row">
+              <span>输入 x</span>
+              <span class="wf-curves-drawer__point-value">{{ (selectedPoint?.[0] ?? 0).toFixed(3) }}</span>
+            </div>
+            <div class="wf-curves-drawer__point-row">
+              <span>输出 y</span>
+              <span class="wf-curves-drawer__point-value">{{ (selectedPoint?.[1] ?? 0).toFixed(3) }}</span>
+            </div>
+          </div>
+          <p v-else class="wf-curves-drawer__hint">未选点：点击曲线上的点查看坐标并拖动，或点击网格空白处加点。</p>
+        </section>
+
+        <div class="wf-curves-drawer__actions">
+          <button
+            type="button"
+            class="wf-curves-drawer__button wf-curves-drawer__button--primary"
+            :disabled="clipKey === null || draft.length < 2"
+            @click="commitDraft"
+          >
+            写入定义
+          </button>
+          <button
+            type="button"
+            class="wf-curves-drawer__button"
+            :disabled="selected === null"
+            @click="removeSelected"
+          >
+            删除点
+          </button>
+          <button
+            type="button"
+            class="wf-curves-drawer__button"
+            :disabled="clipKey === null"
+            @click="clearCurve"
+          >
+            清空该曲线
+          </button>
+          <button
+            type="button"
+            class="wf-curves-drawer__button wf-curves-drawer__button--wide"
+            :disabled="clipKey === null"
+            @click="useDefault"
+          >
+            线性基准（默认 0→0 / 1→1）
+          </button>
+        </div>
+
+        <section class="wf-curves-drawer__section wf-curves-drawer__strength">
+          <div class="wf-curves-drawer__section-head">
+            <span class="wf-curves-drawer__section-title">强度</span>
+            <span class="wf-curves-drawer__value">当前 {{ strengthValue.toFixed(3) }}</span>
+          </div>
           <input
+            class="wf-curves-drawer__range"
             type="range" min="0" max="1" step="0.001"
             :value="strengthValue"
+            :aria-label="`${currentCurve?.label ?? curveKey}强度`"
             @change="commitStrength"
           >
-        </label>
-        <span class="wf-curves-drawer__value">当前 {{ strengthValue.toFixed(3) }}</span>
-        <p v-if="strengthFrames > 0" class="wf-curves-drawer__warn">
-          强度已有 {{ strengthFrames }} 帧：逐帧变化只改强度；改帧值需播放头在帧上。
-        </p>
-        <p class="wf-curves-drawer__hint">
-          {{ strengthConfig?.path === 'curve_strength' ? 'RGB 复合曲线' : '逐通道曲线' }}；强度 0 = 该曲线整步跳过。
-        </p>
-        <p class="wf-curves-drawer__hint">曲线定义是静态点集，不随时间变化。</p>
-      </aside>
+          <span class="wf-curves-drawer__path" :title="strengthPath">强度路径 · {{ strengthPath }}</span>
+          <p v-if="strengthFrames > 0" class="wf-curves-drawer__warn">
+            强度已有 {{ strengthFrames }} 帧：逐帧变化只改强度；改帧值需播放头在帧上。
+          </p>
+          <p class="wf-curves-drawer__hint">
+            {{ strengthConfig?.path === 'curve_strength' ? 'RGB 复合曲线' : '逐通道曲线' }}；强度 0 = 该曲线整步跳过。
+          </p>
+          <p class="wf-curves-drawer__hint">曲线定义是静态点集，不随时间变化。</p>
+        </section>
+      </div>
     </div>
 
     <footer class="wf-curves-drawer__foot">
@@ -334,111 +407,139 @@ const strengthConfig = computed(() => CURVE_STRENGTHS.find((entry) => entry.curv
 .wf-curves-drawer {
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   background: var(--bg-panel);
 }
 
-.wf-curves-drawer__toolbar {
+.wf-curves-drawer__header {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
   padding: 6px 10px;
   border-bottom: 1px solid var(--border);
 }
 
-.wf-curves-drawer__field {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-secondary);
-  font-size: 11px;
+.wf-curves-drawer__target {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
 }
 
-.wf-curves-drawer__field select {
-  padding: 2px 6px;
-  border: 1px solid var(--border-strong);
-  border-radius: 3px;
-  background: var(--bg-raised);
-  color: var(--text);
-  font-size: 11px;
+.wf-curves-drawer__eyebrow {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: 10px;
+  letter-spacing: 0.02em;
 }
 
 .wf-curves-drawer__clip {
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.wf-curves-drawer__toolbar button {
-  padding: 2px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: 3px;
-  background: transparent;
+.wf-curves-drawer__channel {
+  min-width: 0;
   color: var(--text);
   font-size: 11px;
-  cursor: pointer;
+  overflow-wrap: anywhere;
 }
 
-.wf-curves-drawer__toolbar button:hover:not(:disabled) {
-  background: var(--bg-hover);
+.wf-curves-drawer__scroll {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
-.wf-curves-drawer__toolbar button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.wf-curves-drawer__content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
 }
 
 .wf-curves-drawer__notice {
   margin: 0;
-  padding: 6px 10px;
   color: var(--warning);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.wf-curves-drawer__channel-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.wf-curves-drawer__channel-field select {
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font-family: inherit;
   font-size: 11px;
 }
 
-.wf-curves-drawer__body {
-  display: flex;
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.wf-curves-drawer__canvas {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: 4px;
+.wf-curves-drawer__plot {
+  box-sizing: border-box;
+  width: 100%;
   min-width: 0;
-  min-height: 0;
-  padding: 8px;
+  aspect-ratio: 1 / 1;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-raised);
+  overflow: hidden;
 }
 
 .wf-curves-drawer__svg {
-  flex: 1 1 auto;
-  min-height: 180px;
+  display: block;
   width: 100%;
-  border: 1px solid var(--border-strong);
-  border-radius: 3px;
-  background: var(--bg-raised);
+  height: 100%;
   touch-action: none;
   cursor: crosshair;
 }
 
+/* 网格与折线不拦截指针：点空白处始终落到 svg 本身，按边界矩形反算同一套坐标。 */
 .wf-grid {
   stroke: var(--border);
   stroke-width: 0.3;
+  pointer-events: none;
 }
 
 .wf-diagonal {
   stroke: var(--border-strong);
   stroke-width: 0.6;
   stroke-dasharray: 3 3;
+  pointer-events: none;
 }
 
 .wf-curve {
   fill: none;
   stroke: var(--accent);
   stroke-width: 2;
+  pointer-events: none;
 }
 
 .wf-point {
@@ -452,38 +553,151 @@ const strengthConfig = computed(() => CURVE_STRENGTHS.find((entry) => entry.curv
   fill: var(--warning);
 }
 
-.wf-curves-drawer__side {
+.wf-curves-drawer__section {
   display: flex;
-  flex: 0 0 220px;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-left: 1px solid var(--border);
-  overflow-y: auto;
+  gap: 5px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.wf-curves-drawer__section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wf-curves-drawer__section-title {
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wf-curves-drawer__meta {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wf-curves-drawer__point-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.wf-curves-drawer__point-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
+.wf-curves-drawer__point-value {
+  color: var(--text);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wf-curves-drawer__actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  min-width: 0;
+}
+
+.wf-curves-drawer__button {
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.wf-curves-drawer__button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.wf-curves-drawer__button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.wf-curves-drawer__button--primary {
+  grid-column: 1 / -1;
+  border-color: var(--accent);
+  background: var(--bg-selected, var(--bg-hover));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* 长标签独占一行，窄栏下自然换行，不撑出横向滚动。 */
+.wf-curves-drawer__button--wide {
+  grid-column: 1 / -1;
+}
+
+.wf-curves-drawer__strength {
+  padding-bottom: 2px;
 }
 
 .wf-curves-drawer__value {
   color: var(--text);
-  font-family: var(--font-mono);
+  font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wf-curves-drawer__range {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.wf-curves-drawer__path {
+  color: var(--text-muted);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  overflow-wrap: anywhere;
 }
 
 .wf-curves-drawer__hint {
   margin: 0;
   color: var(--text-muted);
   font-size: 10px;
+  overflow-wrap: anywhere;
 }
 
 .wf-curves-drawer__warn {
   margin: 0;
   color: var(--warning);
   font-size: 10px;
+  overflow-wrap: anywhere;
 }
 
 .wf-curves-drawer__foot {
   display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 4px 10px;
+  min-width: 0;
   padding: 5px 10px;
   border-top: 1px solid var(--border);
 }
@@ -491,10 +705,20 @@ const strengthConfig = computed(() => CURVE_STRENGTHS.find((entry) => entry.curv
 .wf-curves-drawer__ok {
   color: var(--success, var(--text-secondary));
   font-size: 10px;
+  overflow-wrap: anywhere;
 }
 
 .wf-curves-drawer__error {
+  min-width: 0;
   color: var(--error);
   font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.wf-curves-drawer__channel-field select:focus-visible,
+.wf-curves-drawer__range:focus-visible,
+.wf-curves-drawer__button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
 }
 </style>

@@ -11,16 +11,24 @@
  *
  * 首帧真正上屏前，底部状态区展示接收、解码与超时状态。
  */
-import { computed, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, inject, markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
+import { TIMELINE_PREVIEW_TRANSPORT } from '../../plugins/core.timeline/previewTransport.ts'
 import type { PreviewFrame } from '../api/preview.ts'
 import { PREVIEW_TYPE_RGBA } from '../api/preview.ts'
 import { PREVIEW_SERVICE } from '../api/tokens.ts'
-import { PREVIEW_RENDER_STATUS_KEY, useI18n, useServices, type PreviewRenderStatus } from './useWorkbench.ts'
+import { PREVIEW_RENDER_STATUS_KEY, useDocumentSummary, useI18n, useServices, type PreviewRenderStatus } from './useWorkbench.ts'
 
 const services = useServices()
 const i18n = useI18n()
 const renderStatus = inject(PREVIEW_RENDER_STATUS_KEY)
+
+// 传输底栏：唯一播放头 / transport 由时间轴插件提供，这里只按可选服务取组件，
+// 不 import 时间轴控制器，也不另建第二份播放状态。
+const summary = useDocumentSummary()
+const transport = services.get(TIMELINE_PREVIEW_TRANSPORT)
+const transportComponent = transport === undefined ? null : markRaw(transport.component)
+const documentOpen = computed(() => summary.value.docId !== null)
 
 /** 等待首帧显示时检查超时。 */
 const STATUS_REFRESH_MS = 125
@@ -389,6 +397,9 @@ onBeforeUnmount(() => {
     <div class="preview-surface">
       <canvas ref="canvas" class="preview-canvas" />
     </div>
+    <div v-if="transportComponent !== null && documentOpen" class="preview-panel__transport">
+      <component :is="transportComponent" />
+    </div>
   </section>
 </template>
 
@@ -405,4 +416,11 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 .preview-canvas { max-width: 100%; max-height: 100%; object-fit: contain; }
+/* 整栏底栏：画布区在上并让出高度；底栏自身不缩，内部左/中与窄宽由时间轴组件负责。 */
+.preview-panel__transport {
+  flex: 0 0 auto;
+  min-width: 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+}
 </style>

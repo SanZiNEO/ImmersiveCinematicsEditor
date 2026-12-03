@@ -22,6 +22,7 @@ import {
   collectGroups,
   findGroup,
   findPanel,
+  firstVisiblePanelId,
   removePanelNode,
   replaceNode,
 } from './tree.ts'
@@ -330,6 +331,80 @@ export function removeLegacyDocumentPanels(tree: LayoutTree): number {
     }
   }
   return removed
+}
+
+/**
+ * 仅测试用 demo 插件在两轮批注里留下的布局身份（与 manifest 逐项对应）。
+ *
+ * 恢复旧 `layout.json` 时只按这些精确 ID 清理；不按插件前缀，也不按
+ * “是否已注册”批量删，否则第三方插件的缺失占位会被误伤。
+ */
+const DEMO_LAYOUT_PANEL_REFS: readonly PanelRef[] = [
+  { pluginId: 'demo.kitchen-sink', panelId: 'demo.panel.effects' },
+  { pluginId: 'demo.kitchen-sink', panelId: 'demo.panel.properties' },
+  { pluginId: 'demo.kitchen-sink', panelId: 'demo.panel.bottom' },
+  { pluginId: 'demo.kitchen-sink', panelId: 'demo.drawer.notes' },
+  { pluginId: 'demo.kitchen-sink', panelId: 'demo.drawer.log' },
+  { pluginId: 'demo.extra', panelId: 'demo.extra.panel' },
+]
+
+const DEMO_LAYOUT_TAB_IDS: readonly string[] = ['demo.drawer.notes', 'demo.drawer.log']
+
+/** demo 面板的节点 id；只用于修复清理后残留的活动面板引用。 */
+const DEMO_LAYOUT_PANEL_NODE_IDS = new Set(DEMO_LAYOUT_PANEL_REFS.map((ref) => panelNodeId(ref)))
+
+/** demo 插件贡献的页面；恢复旧文件时整页移除（不触碰其它未知插件页）。 */
+export const DEMO_LAYOUT_PAGE_IDS: readonly string[] = ['demo.sandbox']
+
+/** 清理结果：`empty` 表示整棵树已无可用节点，调用方按默认树回落。 */
+export interface DemoLayoutCleanup {
+  removed: number
+  empty: boolean
+}
+
+/**
+ * 从一棵旧持久布局树里移除 demo 面板 / 抽屉 tab 活动项。
+ *
+ * 面板走 `removePanelNode`，沿用空组压缩、单子 split 退化与比例归一；
+ * 抽屉容器按现有规则保留。`activeTabId` 是 group 局部字段（与全局
+ * `LayoutFile.currentPageId` 无关），指向 demo tab 时清空。
+ */
+export function removeDemoLayoutContributions(tree: LayoutTree): DemoLayoutCleanup {
+  let removed = 0
+  for (const ref of DEMO_LAYOUT_PANEL_REFS) {
+    if (findPanel(tree.root, ref) === null) continue
+    const next = removePanelNode(tree.root, panelNodeId(ref), [DRAWER_GROUP_ID])
+    if (next === null) return { removed: removed + 1, empty: true }
+    tree.root = next
+    removed += 1
+  }
+  for (const group of collectGroups(tree.root)) {
+    if (group.activeTabId === undefined || !DEMO_LAYOUT_TAB_IDS.includes(group.activeTabId)) continue
+    const next: GroupNode = { ...group, panels: group.panels }
+    delete next.activeTabId
+    const root = replaceNode(tree.root, group.id, next)
+    if (root === null) continue
+    tree.root = root
+    removed += 1
+  }
+  if (removed === 0) return { removed, empty: false }
+  // 清理命中后，空抽屉等保留结构可能还挂着指向已删 demo 面板节点的 activePanelId。
+  // 只认 demo 面板的节点 id，且只处理已不存在的引用；activeTabId 是贡献 id，不参与匹配。
+  for (const group of collectGroups(tree.root)) {
+    const activePanelId = group.activePanelId
+    if (activePanelId === undefined || !DEMO_LAYOUT_PANEL_NODE_IDS.has(activePanelId)) continue
+    if (group.panels.some((panel) => panel.id === activePanelId)) continue
+    const next: GroupNode = { ...group, panels: group.panels }
+    const fallback = firstVisiblePanelId(group.panels)
+    if (fallback === undefined) delete next.activePanelId
+    else next.activePanelId = fallback
+    const root = replaceNode(tree.root, group.id, next)
+    if (root !== null) tree.root = root
+  }
+  // 清理把整棵树削到只剩空结构（典型是空 drawer）时，按默认树回落。
+  const hasPanels = collectPanelRefs(tree.root).length > 0
+  const hasActiveTab = collectGroups(tree.root).some((group) => group.activeTabId !== undefined)
+  return { removed, empty: !hasPanels && !hasActiveTab }
 }
 
 function buildProjectTree(panels?: PanelSlotSource): LayoutTree {

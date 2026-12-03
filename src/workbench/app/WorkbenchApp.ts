@@ -405,7 +405,7 @@ export class WorkbenchApp {
     // 先激活插件再建默认布局：默认树按「已注册面板」生成（04-02），
     // 反过来的话首启会是空布局（面板注册表还没填）。
     await this.startPlugins()
-    await this.loadLayout()
+    const restoredLayout = await this.loadLayout()
     this.layout.pruneLegacyDocumentPanels()
     this.layout.migrateDocumentDrawer()
     this.layout.ensureDocumentDrawerPanels()
@@ -413,6 +413,8 @@ export class WorkbenchApp {
     for (const pageId of CORE_PAGE_IDS) {
       this.layout.ensureSlotPanels(pageId, this.panels)
     }
+    // 只在从磁盘恢复旧布局时清掉仅测试用 demo 的贡献；首启默认布局不动。
+    if (restoredLayout) this.layout.removeDemoLayoutContributions()
     this.installKeybindings()
     this.wireConnection()
     this.client?.connect()
@@ -493,9 +495,11 @@ export class WorkbenchApp {
     }
   }
 
-  private async loadLayout(): Promise<void> {
+  /** @returns 是否从磁盘恢复了旧 `layout.json`（首启默认布局返回 false）。 */
+  private async loadLayout(): Promise<boolean> {
     const text = await this.host.storage.read('layout.json')
     this.layout.load(text ?? JSON.stringify(createDefaultFile(this.panels)))
+    return text !== null
   }
 
   private async saveLayout(): Promise<void> {

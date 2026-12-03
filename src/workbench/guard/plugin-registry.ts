@@ -34,9 +34,14 @@ function main(): void {
   if (selfTest === 'unregistered-dir') onDisk.add('tmp-x')
   if (selfTest === 'orphan-registered') registered.add('demo.ghost')
 
+  // 与 exemptions-guard.ts 的 objectOf 同规则：`<规则编号>: <对象> — <理由>`，
+  // 键本体截止到第一个 ` — ` 分隔符，不能把理由当成目录名。
   const exempt = new Map<string, string>()
   for (const [key, why] of Object.entries(GUARD_EXEMPTIONS)) {
-    if (key.startsWith('G1: ')) exempt.set(key.slice(4).trim(), why)
+    if (!key.startsWith('G1: ')) continue
+    const body = key.slice(4)
+    const dash = body.indexOf(' — ')
+    exempt.set((dash < 0 ? body : body.slice(0, dash)).trim(), why)
   }
 
   for (const dir of onDisk) {

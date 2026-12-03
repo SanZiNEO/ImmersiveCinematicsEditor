@@ -30,6 +30,8 @@ import {
   buildPresetTree,
   appendDrawerPanelsToDocument,
   type DrawerPanelSlotSource,
+  DEMO_LAYOUT_PAGE_IDS,
+  removeDemoLayoutContributions as removeDemoLayoutTreeContributions,
   removeLegacyDocumentPanels,
   isPagePresetId,
   mergePanelConstraint,
@@ -717,37 +719,55 @@ export class LayoutService implements WorkspaceLayoutService {
   ensureSlotPanels(pageId: string, panels: PanelSlotSource): number {
     let added = 0
     this.mutate(pageId, 'ensureSlotPanels', (page) => {
-      const tree = this.treeOf(page)
-      for (const slot of SLOT_IDS) {
-        const registered = panels.bySlot(slot)
-        if (registered.length === 0) {
-          continue
-        }
-        const destination = pageId === 'document' && slot === DRAWER_GROUP_ID ? 'document.right' : slot
-        for (const entry of registered) {
-          const ref: PanelRef = { pluginId: entry.pluginId, panelId: entry.contribution.panelId }
-          if (findPanel(tree.root, ref) !== null) {
-            continue
-          }
-          const group = findGroup(tree.root, destination)
-          if (group === null) continue
-          const node = createPanelNode(ref, mergePanelConstraint(ref.panelId, entry.contribution))
-          const nextGroup: GroupNode = {
-            ...group,
-            panels: [...group.panels, node],
-            activePanelId: group.activePanelId ?? node.id,
-          }
-          const root = replaceNode(tree.root, group.id, nextGroup)
-          if (!root) {
-            continue
-          }
-          tree.root = root
-          added += 1
-        }
+      const current = this.treeOf(page)
+      added += this.ensureSlotsInTree(pageId, current, panels)
+      // 旧持久布局的非当前预设没有经过启动补齐；只补确有 demo 贡献的那些，
+      // 因为随后的 demo 清理会让这些槽位缺少本应存在的正式面板。
+      for (const tree of Object.values(page.presets)) {
+        if (tree === current) continue
+        if (!this.hasDemoLayoutContributions(tree)) continue
+        added += this.ensureSlotsInTree(pageId, tree, panels)
       }
       return added > 0
     })
     return added
+  }
+
+  private ensureSlotsInTree(pageId: string, tree: LayoutTree, panels: PanelSlotSource): number {
+    let added = 0
+    for (const slot of SLOT_IDS) {
+      const registered = panels.bySlot(slot)
+      if (registered.length === 0) {
+        continue
+      }
+      const destination = pageId === 'document' && slot === DRAWER_GROUP_ID ? 'document.right' : slot
+      for (const entry of registered) {
+        const ref: PanelRef = { pluginId: entry.pluginId, panelId: entry.contribution.panelId }
+        if (findPanel(tree.root, ref) !== null) {
+          continue
+        }
+        const group = findGroup(tree.root, destination)
+        if (group === null) continue
+        const node = createPanelNode(ref, mergePanelConstraint(ref.panelId, entry.contribution))
+        const nextGroup: GroupNode = {
+          ...group,
+          panels: [...group.panels, node],
+          activePanelId: group.activePanelId ?? node.id,
+        }
+        const root = replaceNode(tree.root, group.id, nextGroup)
+        if (!root) {
+          continue
+        }
+        tree.root = root
+        added += 1
+      }
+    }
+    return added
+  }
+
+  /** 树里是否还有 demo 贡献；复用清理逻辑判定，不按插件前缀。 */
+  private hasDemoLayoutContributions(tree: LayoutTree): boolean {
+    return removeDemoLayoutTreeContributions(cloneTree(tree)).removed > 0
   }
 
   setActivePanel(pageId: string, groupId: string, panel: PanelRef): void {
@@ -1142,6 +1162,63 @@ export class LayoutService implements WorkspaceLayoutService {
       }
       return removed > 0
     })
+    return removed
+  }
+
+  /**
+   * 恢复旧持久布局后，移除仅测试用 demo 插件的布局贡献。
+   *
+   * 只认两轮批注实际落盘的 demo 面板 / 抽屉 tab / 页面 ID，不按“未注册”
+   * 判定，第三方插件的缺失占位因此原样保留。清理后的空组、单子 split 与
+   * 全空预设沿用现有压缩和默认树回落；抽屉容器保持为空容器。
+   *
+   * 只在 `start()` 从磁盘读到旧 `layout.json` 后调用；首启默认布局不走这里。
+   *
+   * @returns 移除的面板 / 活动 tab / 页面数量
+   */
+  removeDemoLayoutContributions(): number {
+    let removed = 0
+    let removedPage = false
+    const affectedPages = new Set<string>()
+    for (const pageId of Object.keys(this.file.pages)) {
+      if (DEMO_LAYOUT_PAGE_IDS.includes(pageId)) {
+        delete this.file.pages[pageId]
+        affectedPages.add(pageId)
+        removed += 1
+        removedPage = true
+        continue
+      }
+      this.mutate(pageId, 'removeDemoLayoutContributions', (page) => {
+        let changed = false
+        for (const presetId of Object.keys(page.presets)) {
+          const tree = page.presets[presetId]
+          const cleanup = removeDemoLayoutTreeContributions(tree)
+          removed += cleanup.removed
+          if (cleanup.removed > 0) {
+            changed = true
+            affectedPages.add(pageId)
+          }
+          if (!cleanup.empty) continue
+          // 整页预设被清空：优先用按已注册面板生成的默认树，且同样清掉 demo 贡献；
+          // 若默认树也只是 demo，退回纯核心槽位兜底。
+          let fallback = this.defaultTree(pageId)
+          if (removeDemoLayoutTreeContributions(fallback).empty) fallback = buildDefaultTree(pageId)
+          tree.root = fallback.root
+        }
+        return changed
+      })
+    }
+    // 启动期的补齐 / 迁移历史快照里可能仍带着 demo 贡献，undo 会把它们复活；
+    // 只丢受清理影响的页在启动阶段积累的历史，其它页的撤销语义不变。
+    for (const pageId of affectedPages) {
+      this.histories.delete(pageId)
+    }
+    if (removedPage) {
+      if (DEMO_LAYOUT_PAGE_IDS.includes(this.file.currentPageId)) {
+        this.file.currentPageId = 'project'
+      }
+      this.notify()
+    }
     return removed
   }
 

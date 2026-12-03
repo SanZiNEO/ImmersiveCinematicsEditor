@@ -15,6 +15,9 @@ export const ZH: Record<string, string> = {
   'templates.search.placeholder': '搜索模板…',
   'templates.list.empty': '没有匹配的模板。',
   'templates.empty.noDoc': '未打开文档。',
+  'templates.category.title': '类别',
+  'templates.category.current': '当前',
+  'templates.category.back': '返回类别',
 
   // ── 参数表单 ───────────────────────────────────────────────────────────────
   'templates.form.params': '参数',
@@ -103,6 +106,9 @@ export const EN: Record<string, string> = {
   'templates.search.placeholder': 'Search templates…',
   'templates.list.empty': 'No matching templates.',
   'templates.empty.noDoc': 'No document open.',
+  'templates.category.title': 'Categories',
+  'templates.category.current': 'Current',
+  'templates.category.back': 'Back to categories',
 
   'templates.form.params': 'Parameters',
   'templates.form.target': 'Insert target',
