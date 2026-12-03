@@ -1,0 +1,26 @@
+{
+  "name": "ic-editor-mcp",
+  "version": "0.1.0",
+  "description": "MCP stdio client for a local Immersive Cinematics editor instance",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "bin": {
+    "ic-editor-mcp": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "forward.js",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/forward.test.js test/stdio.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.17.0",
+    "zod": "^3.25.76"
+  }
+}
