@@ -55,17 +55,16 @@ try {
   const before = await call('clip_inspect', { ...target, clipId: '34' });
   const clipRef = before.clip?.clipRef ?? before.clipRef;
   const schema = await call('object_schema', { ...target, clipRef });
-  const fov = schema.fields.find((field) => {
-    const path = field.path ?? field.fieldPath;
-    return Array.isArray(path) && path.at(-1) === 'fov';
-  });
-  assert(fov, 'The host schema must expose the CAMERA fov field');
+  const fieldPath = schema.fields
+    .map((field) => field.fieldPath ?? field.path)
+    .find((path) => Array.isArray(path) && path.length === 1 && path[0] === 'fov');
+  assert(fieldPath, 'The host schema must expose the CAMERA fov field');
   const request = {
     ...target,
     clipRef,
     expectedRevision: opened.revision,
     schemaRevision: schema.schemaRevision,
-    operations: [{ kind: 'setValue', fieldPath: fov.path ?? fov.fieldPath, value: 67 }],
+    operations: [{ kind: 'setValue', fieldPath, value: 67 }],
   };
   const edit = await call('object_edit', request);
   assert(edit.revision > opened.revision);

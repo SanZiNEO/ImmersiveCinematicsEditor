@@ -5,8 +5,9 @@
 - [x] WebUI 播放头同步。提交 `91da3bc`，类型检查通过，`verify:06` 248 项通过。真机补帧待测。
 - [x] 记录对象编辑和双宿主协议，定位 Forge 1.20.1 / ApricityUI 1.3.1 与主模组前置。
 - [x] 在 `tool/` 交付可独立打包的 MCP，接通 Electron 编辑器并实测打包版。
-- [ ] 在 `1.20.1` 附属模组骨架迁移 AUI，接通同一个 MCP，并交付可安装的模组产物。
-- [ ] 走真机联调，记录 MCP 局部编辑、人工微调、保存、重新加载与播放结果。
+- [x] 在 `1.20.1` 交付 Forge AUI 附属模组，接通同一个 MCP 并构建安装用 JAR。
+- [x] 用真实宿主联调 MCP 局部编辑、修订冲突、校验、保存、重开与游戏播放。
+- [ ] 手测人工微调与撤销、连续拖动补帧、捕获画面无编辑器 UI，以及纯发行版 Forge 安装启动。
 
 ## 分波与文件边界
 
@@ -59,17 +60,20 @@
 ## AUI 依赖与构建
 
 - 用单独 worktree 开发本地分支 `1.20.1`，起点 `52aab14`。首个交付目标沿用项目的 Forge 1.20.1、Java 17、ApricityUI 1.3.1，Fabric 可继续维持加载器骨架。
-- 主模组已有 `EditorHostApi`、播放控制和帧租约类型。当前 `EditorManager.frames()` 返回空值，载体注册与 GPU 帧源实现是 AUI 可运行的前置工作。独立提交主模组变更，产物联调时锁定两个仓库的实际提交。
+- 主模组 `188814e` 提供 `EditorHostApi` 的游戏内载体注册与 GPU 帧租约。AUI 联调使用该提交的主模组和编辑器 `1.20.1` 的 `b1afd39`。
 - AUI 用 Screen 宿主呈现三面板和底部时间轴，通过游戏线程协调文档与播放。画面由现有游戏捕获链路提供。退出时清理输入和释放帧租约。读取和写入脚本时使用工作区文件接口。
 - 本机 1.3.1 源码确认 `ApricityScreen` 和 Java DOM 绑定可用。页面 JS 依赖可选运行时，基础交互使用 Java 绑定。帧源的 OpenGL 纹理租约由 AUI 自定义预览元素消费，普通资源纹理标签使用的是游戏的资源纹理注册表。
-- 首次验证执行 `.\gradlew.bat :forge:build`。消费端需要同一版本的主模组、ApricityUI 与附属模组 JAR。JAR 构建后仍需做启动 Screen、预览、关闭和保存重开测试。
+- 使用 Java 17 和 `.\gradlew.bat :forge:build --offline -PicModJar=<主模组 Forge JAR 绝对路径>` 得到重映射 JAR。将 `release/forge-1.20.1/` 中的主模组与编辑器 JAR，以及 ApricityUI 1.3.1 的 Forge JAR 放入 Forge 47.4.16 的 `mods/`。进世界后按 `F6` 打开编辑器。
+- 启动游戏前设置 `IC_EDITOR_AUTOMATION=1` 可启用 MCP 桥。打开编辑器后，从游戏目录下 `config/immersivecinematics-editor/aui-instance.json` 读取 `url` 和 `token`，分别配置 MCP 客户端的 `IC_EDITOR_URL` 与 `IC_EDITOR_TOKEN`。本地安装包位于 `release/ic-editor-mcp-0.1.0.tgz`。
 
 开发资料见 [AUI 迁移档案](../plan/complete/14/README.md)、[ApricityUI Screen](https://doc.sighs.cc/ApricityUI/guide/apricityscreen) 和 [ApricityUI 二次开发](https://doc.sighs.cc/ApricityUI/guide/secondary-development)。
 
 ## 验收记录
 
 - WebUI 带通道回执的拖动回归。覆盖在线暂停定位、限频、松手位置和离线本地拖动。
-- 两个宿主各用同一份已可播放脚本，查询镜头 schema，仅变更一个字段或关键帧，再用人手微调、撤销、保存、重开与真机播放复验。
+- 两个宿主使用同一脚本夹具执行 MCP 局部编辑。人工微调、撤销和拖动补帧保留为独立验收项。
 - 自动化测试使用隔离工作区，记录实际构建版本和通过的步骤。需要真机观察的项目单列实测结果。
 - 2026-12-03，使用 `0f362ba` 的打包桌面版和独立安装的 MCP 包联调。通过 stdio 发现宿主的八个方法，打开隔离工作区中的真实脚本，读取镜头片段 `34` 的 schema。修订冲突会被拒绝，显式保存前磁盘视场角保持 `70`，保存后为 `67`。离线保存返回的校验来源为缓存。
+- 同日在 Forge 开发客户端从空 AUI 工作台通过同一套 MCP 检查。片段 `34` 的视场角从 `70` 改为 `67`，主模组校验无错误和警告，显式保存后落盘。按 `Esc` 关闭会移除实例描述文件，按 `F6` 重开后能读到 `67`。模拟 `F6` 关闭工作台未通过，实际按键关闭待复核。游戏内 `F2` 截图保存在 `release/forge-1.20.1/evidence/aui-workbench.png`。
+- 主模组重载后，通过文件名播放保存后的脚本。仅保留已保存镜头轨的脚本在游戏中正常开始并结束。七轨夹具也走到播放结束，其中 `minecraft:ambient.cave` 音频轨启动时报路径解析错误。
 - `tool/mcp/test/host-check.mjs` 接收已安装的 MCP 入口、宿主实例描述文件、宿主名和隔离工作区路径。夹具文件为 `scripts/mcp-acceptance.json`，其中镜头片段 `34` 的初始 `objects.fov.value` 为 `70`。
