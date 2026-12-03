@@ -2,8 +2,8 @@
 
 ## 交付 TODO
 
-- [ ] WebUI 播放头同步。合入独立修复，记录协议与拖动回归结果。
-- [ ] 定稿对象编辑和双宿主协议，确定 AUI 真实可接入的版本与依赖。
+- [x] WebUI 播放头同步。提交 `91da3bc`，类型检查通过，`verify:06` 248 项通过。真机补帧待测。
+- [x] 记录对象编辑和双宿主协议，定位 Forge 1.20.1 / ApricityUI 1.3.1 与主模组前置。
 - [ ] 在 `tool/` 交付可独立打包的 MCP，接通 Electron 编辑器。
 - [ ] 在 `1.20.1` 附属模组骨架迁移 AUI，接通同一个 MCP，并交付可安装的模组产物。
 - [ ] 走真机联调，记录 MCP 局部编辑、人工微调、保存、重新加载与播放结果。
@@ -47,6 +47,13 @@
 
 请求经 MCP stdio 到本机编辑器实例。连接参数来自选中的编辑器实例，用回环地址和每实例会话凭证连接。交互宿主负责串行调度编辑与应用。宿主注册自己拥有的能力，回复包含协议版本和宿主类型。可解析的错误包括工作区未授权、脚本含未保存改动、片段地址有歧义、字段不支持、修订冲突和校验失败。
 
+传输固定为本机 `POST /v1/call`，实例配置使用 `IC_EDITOR_URL` 和 `IC_EDITOR_TOKEN`。超时和断连向调用方说明结果可能未知，重复写请求沿用同一个请求 ID。
+
+- 请求结构为 `{version:1, requestId, method, params}`，正文为 JSON，Authorization 为 Bearer 会话令牌。
+- 成功返回 `{version:1, requestId, ok:true, result}`，失败返回 `{version:1, requestId, ok:false, error:{code,message,details?}}`。
+- `editor_context` 返回 `host`、`methods`、当前工作区、文档和可用状态。宿主类型用 `electron` 或 `aui`，工具桥按能力显示支持的动作。
+- `clip_inspect` 返回候选地址和当前对象值。`object_edit` 的每个操作为 `{kind,fieldPath,value?,atSeconds?}`，`kind` 使用 `setValue`、`unsetValue` 或 `upsertKeyframe`。版本和地址均从宿主查询结果获取。
+
 工具字段 `fieldPath` 使用查询返回的路径分段。`clipId` 是脚本的标识，`clipRef` 是查询返回的文档级地址。工具不能用编辑器内部数组序号猜测位置。`atSeconds` 使用片内秒数。`setValue` 与 `upsertKeyframe` 映射到不同的宿主编辑命令。关键帧冲突依据同一字段和同一时间判定，结果返回实际替换项。
 
 ## AUI 依赖与构建
@@ -54,6 +61,7 @@
 - 用单独 worktree 开发本地分支 `1.20.1`，起点 `52aab14`。首个交付目标沿用项目的 Forge 1.20.1、Java 17、ApricityUI 1.3.1，Fabric 可继续维持加载器骨架。
 - 主模组已有 `EditorHostApi`、播放控制和帧租约类型。当前 `EditorManager.frames()` 返回空值，载体注册与 GPU 帧源实现是 AUI 可运行的前置工作。独立提交主模组变更，产物联调时锁定两个仓库的实际提交。
 - AUI 用 Screen 宿主呈现三面板和底部时间轴，通过游戏线程协调文档与播放。画面由现有游戏捕获链路提供。退出时清理输入和释放帧租约。读取和写入脚本时使用工作区文件接口。
+- 本机 1.3.1 源码确认 `ApricityScreen` 和 Java DOM 绑定可用。页面 JS 依赖可选运行时，基础交互使用 Java 绑定。帧源的 OpenGL 纹理租约由 AUI 自定义预览元素消费，普通资源纹理标签使用的是游戏的资源纹理注册表。
 - 首次验证执行 `.\gradlew.bat :forge:build`。消费端需要同一版本的主模组、ApricityUI 与附属模组 JAR。JAR 构建后仍需做启动 Screen、预览、关闭和保存重开测试。
 
 开发资料见 [AUI 迁移档案](../plan/complete/14/README.md)、[ApricityUI Screen](https://doc.sighs.cc/ApricityUI/guide/apricityscreen) 和 [ApricityUI 二次开发](https://doc.sighs.cc/ApricityUI/guide/secondary-development)。
