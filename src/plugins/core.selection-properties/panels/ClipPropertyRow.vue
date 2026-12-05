@@ -25,6 +25,9 @@ import { fieldSurfaceFor, hideWhenFramed } from '../../../workbench/api/fieldSur
 import { DOCUMENT_SERVICE } from '../../../workbench/api/tokens.ts'
 import PropertyValueForm from '../../../features/effects/panels/PropertyValueForm.vue'
 import type { InspectorValueOptions } from '../../../features/effects/panels/inspectorValueOptions.ts'
+import RegistryIdInput, {
+  registryKindForCameraPath,
+} from '../../../workbench/shell/RegistryIdInput.vue'
 
 const props = defineProps<{
   row: PropertyRow
@@ -88,6 +91,8 @@ const isEvent = computed(() => props.row.mode === 'event')
 const hasFrames = computed(() => props.row.keyframes.length > 0)
 const stackedLabel = computed(() =>
   props.options?.multiline === true && props.options.stackedLabel === true)
+const registryKind = computed(() =>
+  registryKindForCameraPath(props.row.path, effectiveStaticValue(props.row)))
 /** 长文本、分段控件、滑杆和专用控件需要独占第二行。 */
 const wideControl = computed(() =>
   stackedLabel.value
@@ -301,17 +306,18 @@ function jumpFrame(time: number | undefined): void {
           :playhead="playhead"
           :disabled="blocked || unavailable !== undefined"
         />
-        <PropertyValueForm
-          v-else
-          :row="row"
-          panel="properties"
-          :objects="rowObjects"
-          :playhead="playhead"
-          :timing="timing"
-          :row-has-keyframes="hasFrames"
-          :disabled="blocked || unavailable !== undefined"
-          :inspector="options ?? {}"
-        />
+        <RegistryIdInput v-else :kind="registryKind">
+          <PropertyValueForm
+            :row="row"
+            panel="properties"
+            :objects="rowObjects"
+            :playhead="playhead"
+            :timing="timing"
+            :row-has-keyframes="hasFrames"
+            :disabled="blocked || unavailable !== undefined"
+            :inspector="options ?? {}"
+          />
+        </RegistryIdInput>
       </div>
 
       <div v-if="animatableRow" class="prop-row__frames" role="group" :aria-label="`${row.label}关键帧`">

@@ -7,6 +7,9 @@ import { computed } from 'vue'
 import type { JsonObject } from '../../../core/doc/types.ts'
 import { isFiniteNumber, isJsonArray } from '../../../core/doc/json.ts'
 import type { TriggerTypeInfo } from '../../../core/schema/catalog/behaviorTriggers.ts'
+import RegistryIdInput, {
+  registryKindForTriggerField,
+} from '../../../workbench/shell/RegistryIdInput.vue'
 import RegionEditor from './RegionEditor.vue'
 
 const props = defineProps<{
@@ -81,6 +84,10 @@ function isRegionField(key: string): boolean {
   return props.info?.region !== 'none' && ['position', 'radius', 'corner1', 'corner2'].includes(key)
 }
 
+function registryKind(fieldKey: string): string | null {
+  return registryKindForTriggerField(props.type, fieldKey, props.conditions.target_type)
+}
+
 </script>
 
 <template>
@@ -135,13 +142,14 @@ function isRegionField(key: string): boolean {
           @input="onNumberInput(field.key, $event)"
         />
 
-        <input
-          v-else
-          class="leaf-fields__input"
-          type="text"
-          :value="scalarText(field.key)"
-          @input="onStringInput(field.key, $event)"
-        />
+        <RegistryIdInput v-else :kind="registryKind(field.key)">
+          <input
+            class="leaf-fields__input"
+            type="text"
+            :value="scalarText(field.key)"
+            @input="onStringInput(field.key, $event)"
+          />
+        </RegistryIdInput>
 
         <span v-if="field.type === 'string'" class="leaf-fields__hint">{{ WILDCARD_HINT }}</span>
         <span class="leaf-fields__description">{{ field.description }}</span>

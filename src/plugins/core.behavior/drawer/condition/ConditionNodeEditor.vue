@@ -29,6 +29,9 @@ import {
 import { asObject, combinationList, childToNode, nodeToChild, type FieldKind } from '../shared/fields.ts'
 import FieldInput from '../shared/FieldInput.vue'
 import JudgmentFields from '../../shared/JudgmentFields.vue'
+import RegistryIdInput, {
+  registryKindForTriggerField,
+} from '../../../../workbench/shell/RegistryIdInput.vue'
 
 interface NodeActions {
   remove: () => void
@@ -79,6 +82,10 @@ function fieldValue(field: RuleFieldDef): JsonValue | undefined {
 
 function fieldType(field: RuleFieldDef): FieldKind {
   return field.type === 'array' ? 'array' : field.type === 'map' ? 'unknown' : field.type as FieldKind
+}
+
+function registryKind(fieldKey: string): string | null {
+  return registryKindForTriggerField(type.value, fieldKey, props.node.target_type)
 }
 
 function onFieldChange(field: RuleFieldDef, value: JsonValue | undefined): void {
@@ -227,16 +234,18 @@ const unknownType = computed(() =>
       </div>
 
       <div v-for="field in info.fields" :key="field.key" class="condition-node__field">
-        <FieldInput
-          :label="field.label"
-          :type="fieldType(field)"
-          :required="field.required"
-          :disabled="disabled"
-          :enum-values="field.enumValues"
-          :description="field.description"
-          :value="fieldValue(field)"
-          @update:value="(value) => onFieldChange(field, value)"
-        />
+        <RegistryIdInput :kind="registryKind(field.key)">
+          <FieldInput
+            :label="field.label"
+            :type="fieldType(field)"
+            :required="field.required"
+            :disabled="disabled"
+            :enum-values="field.enumValues"
+            :description="field.description"
+            :value="fieldValue(field)"
+            @update:value="(value) => onFieldChange(field, value)"
+          />
+        </RegistryIdInput>
       </div>
 
       <div v-if="isCombinator" class="condition-node__children">

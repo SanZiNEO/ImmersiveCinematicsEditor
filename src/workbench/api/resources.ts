@@ -20,4 +20,14 @@ export interface ResourceServicePort {
 export interface MediaResourceServicePort extends ResourceServicePort {
   list(kind: ResourceKind | 'audio' | 'all', dir?: string): Promise<ResourceListResult>
   queryRegistry?(kind: string, query: string, limit?: number): Promise<string[]>
+  /**
+   * 当前 WebUI 连接的本地注册表快照匹配。
+   *
+   * `null` = 类别不可用 / 尚未收到快照；`[]` = 类别可用但没有匹配。
+   */
+  registrySnapshotMatches?(kind: string, query: string, limit?: number): string[] | null
+  /** 快照替换或断线清空时通知；返回取消订阅。 */
+  subscribeRegistrySnapshot?(listener: () => void): () => void
+  /** 快照版本号；用于 Vue 订阅刷新。 */
+  registrySnapshotRevision?(): number
 }

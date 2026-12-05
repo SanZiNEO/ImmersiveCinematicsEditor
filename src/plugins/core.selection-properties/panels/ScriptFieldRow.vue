@@ -18,6 +18,9 @@ import {
 import { metaFieldSurfaceFor } from '../../../workbench/api/fieldSurface.ts'
 import { PAGE_ROUTER } from '../../../workbench/api/tokens.ts'
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
+import RegistryIdInput, {
+  registryKindForScriptField,
+} from '../../../workbench/shell/RegistryIdInput.vue'
 import { scriptEnumLabel, scriptFieldLabel } from '../scriptFields.ts'
 
 const props = defineProps<{
@@ -54,6 +57,7 @@ const isResolution = computed(() => props.field.key === 'base_resolution')
 const isScreenLayers = computed(() => props.field.key === 'screen_layers')
 /** 纯文本长字段：标签占一行，输入框占下一行。 */
 const isMultiline = computed(() => props.field.key === 'description')
+const registryKind = computed(() => registryKindForScriptField(props.field.key))
 
 const boolValue = computed(() => current.value === true)
 const textValue = computed(() => (typeof current.value === 'string' ? current.value : ''))
@@ -330,15 +334,16 @@ function openScriptPage(): void {
           @change="onText"
         />
 
-        <input
-          v-else
-          :id="inputId"
-          class="script-row__input"
-          type="text"
-          :value="textValue"
-          :aria-label="label"
-          @change="onText"
-        >
+        <RegistryIdInput v-else :kind="registryKind">
+          <input
+            :id="inputId"
+            class="script-row__input"
+            type="text"
+            :value="textValue"
+            :aria-label="label"
+            @change="onText"
+          >
+        </RegistryIdInput>
       </template>
     </div>
 
