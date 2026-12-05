@@ -117,6 +117,40 @@ const scriptSaveInput = z
   })
   .strict();
 
+const REGISTRY_KINDS = [
+  "item",
+  "block",
+  "entity_type",
+  "sound",
+  "biome",
+  "dimension",
+  "structure",
+  "advancement",
+];
+const NAMESPACED_ID = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/;
+
+const registryQueryInput = z
+  .object({
+    kind: z.enum(REGISTRY_KINDS),
+    query: z.string().max(256).optional(),
+    limit: z.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+
+const nearbyEntitiesInput = z
+  .object({
+    radius: z.number().min(1).max(128).default(32),
+    typeId: z
+      .string()
+      .min(1)
+      .max(256)
+      .regex(NAMESPACED_ID, "typeId must be a namespaced id like minecraft:zombie")
+      .optional(),
+    query: z.string().max(256).optional(),
+    limit: z.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+
 const documentIdProperty = {
   type: "string",
   minLength: 1,
@@ -333,6 +367,76 @@ const toolDefinitions = [
         },
       },
       required: ["documentId", "expectedRevision"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "registry_query",
+    description:
+      "Search the game registry snapshot for item, block, entity type, sound, biome, dimension, structure or advancement ids.",
+    schema: registryQueryInput,
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: {
+          type: "string",
+          enum: REGISTRY_KINDS,
+          description: "Registry category to search.",
+        },
+        query: {
+          type: "string",
+          maxLength: 256,
+          description:
+            "Case-insensitive filter text; an empty or omitted filter returns the first entries.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+          default: 20,
+          description: "Maximum number of matches.",
+        },
+      },
+      required: ["kind"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "nearby_entities",
+    description:
+      "List entities near the player in the loaded game world, with distance and a command selector for each match.",
+    schema: nearbyEntitiesInput,
+    inputSchema: {
+      type: "object",
+      properties: {
+        radius: {
+          type: "number",
+          minimum: 1,
+          maximum: 128,
+          default: 32,
+          description: "Search radius in blocks.",
+        },
+        typeId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 256,
+          pattern: "^[a-z0-9_.-]+:[a-z0-9_./-]+$",
+          description:
+            "Optional namespaced entity type filter, such as minecraft:zombie.",
+        },
+        query: {
+          type: "string",
+          maxLength: 256,
+          description: "Optional case-insensitive filter on entity name or id.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+          default: 20,
+          description: "Maximum number of matches.",
+        },
+      },
       additionalProperties: false,
     },
   },

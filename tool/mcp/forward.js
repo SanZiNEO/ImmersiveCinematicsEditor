@@ -13,6 +13,8 @@ const TOOL_METHODS = Object.freeze([
   'object_schema',
   'object_edit',
   'script_save',
+  'registry_query',
+  'nearby_entities',
 ]);
 const HOST_KINDS = Object.freeze(['electron', 'aui']);
 

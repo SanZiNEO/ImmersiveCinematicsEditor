@@ -110,6 +110,15 @@ async function boot(): Promise<void> {
       catalog: workbench.catalog,
       schemaCatalog: workbench.schemaCatalog,
       workspace: workbench.host.workspace,
+      // 只读查询复用既有通道：registry 走资源服务快照，世界查询走 WebUI 客户端。
+      registrySnapshotMatches: (kind, query, limit) =>
+        workbench.resources.registrySnapshotMatches(kind, query, limit),
+      requestNearbyEntities: (params) => {
+        const client = workbench.client
+        if (client === null) throw new Error('not connected')
+        return client.request('world.nearbyEntities', params)
+      },
+      gameConnected: () => workbench.client?.connected() === true,
       openScript: (path, create) =>
         workbench.documents.openScript(path, create, automation.createScript),
       applyWorkspaceRoot: (path, create) => workbench.applyWorkspaceRoot(path, create),

@@ -101,6 +101,8 @@ npm install -g ./ic-editor-mcp-0.1.0.tgz
 | `object_schema` | `documentId`、`clipRef` | 查询该片段允许编辑的字段路径、类型、范围、枚举和关键帧能力，返回 `schemaRevision`。 |
 | `object_edit` | `documentId`、`clipRef`、`expectedRevision`、`schemaRevision`、`operations` | 按期望文档版本提交一组原子修改。字段路径必须来自 `object_schema`；`schemaRevision` 是字符串，不能自行拼造。 |
 | `script_save` | `documentId`、`expectedRevision` | 按期望修订保存当前文档。当前参数集不提供单独的首次保存目标参数；首次保存位置由宿主按其工作区规则处理。 |
+| `registry_query` | `kind`、`query?`、`limit?` | 只读查询游戏 registry 快照。`kind` 为 `item` / `block` / `entity_type` / `sound` / `biome` / `dimension` / `structure` / `advancement`；`limit` 为 1..100 的整数，默认 20。返回 `{kind, matches}`。 |
+| `nearby_entities` | `radius?`、`typeId?`、`query?`、`limit?` | 只读查询玩家附近实体。`radius` 为 1..128 的数，默认 32；`typeId` 是 namespaced id（如 `minecraft:zombie`）；`limit` 为 1..100 的整数，默认 20。返回 `{dimension, origin, matches, truncated}`，每项含 `uuid`、`typeId`、`name`、坐标、`distance` 与命令 `selector`。 |
 
 ### 编辑操作
 

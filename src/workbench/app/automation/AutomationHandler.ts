@@ -2,7 +2,8 @@
  * 本机 MCP 自动化业务处理器（v1）。
  *
  * 传输层（Electron 主进程 / preload）只负责回环 HTTP、会话凭证、信封校验与容量限制；
- * 这里负责八个业务方法。所有写操作只经既有文档命令面：
+ * 这里负责八个文档业务方法与两个只读查询（`registry_query` / `nearby_entities`）。
+ * 所有写操作只经既有文档命令面：
  * - 编辑：`DocumentServiceImpl.commitBatch`（一批 = 一个撤销项，失败整批回滚）；
  * - 保存：`DocumentService.save`（沿用最新模组校验、dirty、外部冲突语义）；
  * - 工作区 / 新建：由入口注入的 `applyWorkspaceRoot` / `openScript` 转发到既有服务。
@@ -44,6 +45,22 @@ export interface AutomationHandlerDeps {
    * 第二参数是可选能力：入口可用 `create` 决定是否初始化，忽略时由既有 setRoot 语义处理。
    */
   applyWorkspaceRoot?: (directory: string, create?: boolean) => Promise<string>
+  /**
+   * 入口注入：游戏 registry 快照查询（`workbench.resources.registrySnapshotMatches`）。
+   * 返回 `null` 表示 registry 尚未就绪；缺省或返回 `null` 都按 `registry_unavailable` 拒绝。
+   */
+  registrySnapshotMatches?: (
+    kind: RegistryKind,
+    query: string,
+    limit: number,
+  ) => Promise<readonly string[] | null> | readonly string[] | null
+  /**
+   * 入口注入：`workbench.client.request('world.nearbyEntities', params)` 的原样转发。
+   * 结果由本处理器校验形状；缺省按未连接处理。
+   */
+  requestNearbyEntities?: (params: NearbyEntitiesQuery) => Promise<unknown>
+  /** 游戏 WebUI 连接状态；缺省不预判，交给请求自身失败。 */
+  gameConnected?: () => boolean
 }
 
 export interface AutomationRequest {
@@ -79,7 +96,31 @@ export const AUTOMATION_METHODS = [
   'object_schema',
   'object_edit',
   'script_save',
+  'registry_query',
+  'nearby_entities',
 ] as const
+
+/** registry 查询类别（与模组 `RegistryService` 的 kind 同名）。 */
+export const REGISTRY_KINDS = [
+  'item',
+  'block',
+  'entity_type',
+  'sound',
+  'biome',
+  'dimension',
+  'structure',
+  'advancement',
+] as const
+
+export type RegistryKind = (typeof REGISTRY_KINDS)[number]
+
+/** `world.nearbyEntities` 请求参数（已应用缺省值）。 */
+export interface NearbyEntitiesQuery {
+  radius: number
+  limit: number
+  typeId?: string
+  query?: string
+}
 
 const PROTOCOL_VERSION = 1
 const MAX_REQUEST_ID_STRING = 256
@@ -90,6 +131,12 @@ const MAX_FIELD_PATH_SEGMENT = 128
 const MAX_QUERY = 256
 const MAX_SCRIPT_LIMIT = 1000
 const MAX_SCRIPT_OFFSET = 10_000_000
+const MAX_REGISTRY_LIMIT = 100
+const MIN_NEARBY_RADIUS = 1
+const MAX_NEARBY_RADIUS = 128
+const MAX_RESOURCE_LOCATION = 256
+/** 常规 namespaced ResourceLocation（`minecraft:zombie`）。 */
+const RESOURCE_LOCATION_PATTERN = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/
 /**
  * `clip.id` 的目录形态上限是 64，但核心 `clipIdOf` 对已存在文档只要求非空字符串；
  * 外部写入的脚本可能带更长的 id，查询不能比真实可存在值更窄。
@@ -1370,7 +1417,7 @@ function serializeIssues(issues: readonly DocIssue[]): Record<string, unknown>[]
   return issues.map(serializeIssue)
 }
 
-// ── 八个方法 ───────────────────────────────────────────────────
+// ── 八个文档方法 ───────────────────────────────────────────────
 
 async function editorContext(deps: AutomationHandlerDeps, params: Record<string, unknown>): Promise<unknown> {
   assertParams(params, [])
@@ -1715,6 +1762,165 @@ async function scriptSave(deps: AutomationHandlerDeps, params: Record<string, un
   }
 }
 
+// ── 只读查询：registry / 世界 ─────────────────────────────────
+
+async function registryQuery(
+  deps: AutomationHandlerDeps,
+  params: Record<string, unknown>,
+): Promise<unknown> {
+  assertParams(params, ['kind', 'query', 'limit'])
+  const kind = requiredString(params, 'kind', 64)
+  if (!(REGISTRY_KINDS as readonly string[]).includes(kind)) {
+    fail('invalid_params', `kind 必须是 ${REGISTRY_KINDS.join(' / ')}`, { param: 'kind' })
+  }
+  const query = optionalString(params, 'query', MAX_QUERY, true) ?? ''
+  const limit = integerInRange(params, 'limit', 1, MAX_REGISTRY_LIMIT) ?? 20
+  if (deps.registrySnapshotMatches === undefined) {
+    fail('registry_unavailable', '当前宿主没有 registry 查询能力')
+  }
+  let raw: readonly string[] | null
+  try {
+    raw = await deps.registrySnapshotMatches(kind as RegistryKind, query, limit)
+  } catch (error) {
+    fail(
+      'registry_unavailable',
+      `读取游戏 registry 失败: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  if (raw === null) {
+    fail('registry_unavailable', '游戏 registry 尚未就绪')
+  }
+  if (!Array.isArray(raw)) {
+    fail('registry_unavailable', 'registry 快照格式错误')
+  }
+  const matches = raw
+    .filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+    .slice(0, limit)
+  return { kind, matches }
+}
+
+function optionalNumberInRange(
+  params: Record<string, unknown>,
+  key: string,
+  min: number,
+  max: number,
+): number | undefined {
+  if (!hasOwn(params, key)) return undefined
+  const value = params[key]
+  if (!isFiniteNumber(value) || value < min || value > max) {
+    fail('invalid_params', `${key} 必须是 ${min}..${max} 的有限数`, { param: key })
+  }
+  return value
+}
+
+function parsePoint(raw: unknown, name: string): { x: number; y: number; z: number } {
+  if (!isRecord(raw)) {
+    fail('game_response_invalid', `world.nearbyEntities 回执缺少 ${name}`, { param: name })
+  }
+  const { x, y, z } = raw
+  if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(z)) {
+    fail('game_response_invalid', `${name} 必须是 {x,y,z} 有限数`, { param: name })
+  }
+  return { x, y, z }
+}
+
+/** 校验 `world.nearbyEntities` 回执；已连且无结果时返回空 `matches`。 */
+function parseNearbyEntities(raw: unknown, limit: number): {
+  dimension: string
+  origin: { x: number; y: number; z: number }
+  matches: Array<{
+    uuid: string
+    typeId: string
+    name: string
+    x: number
+    y: number
+    z: number
+    distance: number
+    selector: string
+  }>
+  truncated: boolean
+} {
+  if (!isRecord(raw)) {
+    fail('game_response_invalid', 'world.nearbyEntities 回执必须是对象')
+  }
+  const dimension = raw.dimension
+  if (typeof dimension !== 'string' || dimension.length === 0) {
+    fail('game_response_invalid', 'world.nearbyEntities 回执缺少 dimension', { param: 'dimension' })
+  }
+  const origin = parsePoint(raw.origin, 'origin')
+  if (!Array.isArray(raw.matches)) {
+    fail('game_response_invalid', 'world.nearbyEntities 回执缺少 matches 数组', { param: 'matches' })
+  }
+  if (typeof raw.truncated !== 'boolean') {
+    fail('game_response_invalid', 'world.nearbyEntities 回执缺少 truncated 布尔值', { param: 'truncated' })
+  }
+  const entries = raw.matches.slice(0, limit).map((entry, index) => {
+    if (!isRecord(entry)) {
+      fail('game_response_invalid', `matches[${index}] 必须是对象`, { index })
+    }
+    const uuid = entry.uuid
+    const typeId = entry.typeId
+    const name = entry.name
+    const selector = entry.selector
+    if (typeof uuid !== 'string' || uuid.length === 0
+      || typeof typeId !== 'string' || typeId.length === 0
+      || typeof name !== 'string'
+      || typeof selector !== 'string' || selector.length === 0) {
+      fail('game_response_invalid', `matches[${index}] 的 uuid/typeId/name/selector 非法`, { index })
+    }
+    const { x, y, z, distance } = entry
+    if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(z) || !isFiniteNumber(distance)) {
+      fail('game_response_invalid', `matches[${index}] 的坐标或距离非法`, { index })
+    }
+    return { uuid, typeId, name, x, y, z, distance, selector }
+  })
+  return {
+    dimension,
+    origin,
+    matches: entries,
+    truncated: raw.truncated === true || raw.matches.length > entries.length,
+  }
+}
+
+async function nearbyEntities(
+  deps: AutomationHandlerDeps,
+  params: Record<string, unknown>,
+): Promise<unknown> {
+  assertParams(params, ['radius', 'typeId', 'query', 'limit'])
+  const radius = optionalNumberInRange(params, 'radius', MIN_NEARBY_RADIUS, MAX_NEARBY_RADIUS) ?? 32
+  const typeId = optionalString(params, 'typeId', MAX_RESOURCE_LOCATION)
+  if (typeId !== undefined && !RESOURCE_LOCATION_PATTERN.test(typeId)) {
+    fail('invalid_params', 'typeId 必须是 namespaced id（如 minecraft:zombie）', { param: 'typeId' })
+  }
+  const query = optionalString(params, 'query', MAX_QUERY, true)
+  const limit = integerInRange(params, 'limit', 1, MAX_REGISTRY_LIMIT) ?? 20
+  if (deps.requestNearbyEntities === undefined) {
+    fail('game_not_connected', '当前宿主没有游戏连接')
+  }
+  if (deps.gameConnected !== undefined && !deps.gameConnected()) {
+    fail('game_not_connected', '游戏未连接：附近实体查询需要游戏内 WebUI')
+  }
+  let raw: unknown
+  try {
+    raw = await deps.requestNearbyEntities({
+      radius,
+      limit,
+      ...(typeId === undefined ? {} : { typeId }),
+      ...(query === undefined ? {} : { query }),
+    })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (/not connected|connection closed|未连接|断开/i.test(message)) {
+      fail('game_not_connected', `游戏未连接：${message}`)
+    }
+    if (/world|dimension|player|世界|维度/i.test(message)) {
+      fail('world_unavailable', `游戏内世界不可用：${message}`)
+    }
+    fail('game_error', `世界查询失败：${message}`)
+  }
+  return parseNearbyEntities(raw, limit)
+}
+
 async function dispatch(
   deps: AutomationHandlerDeps,
   request: AutomationRequest,
@@ -1736,6 +1942,10 @@ async function dispatch(
       return objectEdit(deps, request.params)
     case 'script_save':
       return scriptSave(deps, request.params)
+    case 'registry_query':
+      return registryQuery(deps, request.params)
+    case 'nearby_entities':
+      return nearbyEntities(deps, request.params)
     default:
       fail('unknown_method', `未知方法: ${request.method}`, { method: request.method })
   }

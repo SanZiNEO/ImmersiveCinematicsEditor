@@ -361,7 +361,13 @@ test('validates the editor_context host, fields, and method table', async (t) =>
     },
     aui: {
       host: 'aui',
-      methods: ['editor_context', 'script_open', 'script_save'],
+      methods: [
+        'editor_context',
+        'script_open',
+        'script_save',
+        'registry_query',
+        'nearby_entities',
+      ],
       workspace: null,
       document: { id: 'document-1', revision: 2 },
     },
@@ -438,6 +444,33 @@ test('rejects requests that are not part of the tool table before sending', asyn
 
   await client.call('script_list');
   assert.deepEqual(host.requests[0].body.params, {});
+});
+
+test('accepts the read-only registry and nearby query methods', async (t) => {
+  const host = await startHost(t, (req, res, body) => {
+    success(res, body.requestId, { echoed: body.method, params: body.params });
+  });
+  const client = createEditorClient({ url: host.url, token: TOKEN });
+
+  const registry = await client.call('registry_query', {
+    kind: 'item',
+    query: 'diamond',
+    limit: 5,
+  });
+  assert.deepEqual(registry, {
+    echoed: 'registry_query',
+    params: { kind: 'item', query: 'diamond', limit: 5 },
+  });
+
+  const nearby = await client.call('nearby_entities', { radius: 8, limit: 2 });
+  assert.deepEqual(nearby, {
+    echoed: 'nearby_entities',
+    params: { radius: 8, limit: 2 },
+  });
+  assert.deepEqual(
+    host.requests.map((request) => request.body.method),
+    ['registry_query', 'nearby_entities'],
+  );
 });
 
 test('rejects requests above the configured size limit before sending', async (t) => {

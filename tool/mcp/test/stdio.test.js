@@ -11,8 +11,10 @@ const TOKEN = 'stdio-instance-token';
 const TOOL_NAMES = [
   'clip_inspect',
   'editor_context',
+  'nearby_entities',
   'object_edit',
   'object_schema',
+  'registry_query',
   'script_list',
   'script_open',
   'script_save',
@@ -249,5 +251,117 @@ test(
     assert.deepEqual(JSON.parse(results[0].content[0].text), { applied: 1 });
     assert.deepEqual(JSON.parse(results[1].content[0].text), { applied: 2 });
     assert.deepEqual(JSON.parse(results[2].content[0].text), { saved: true });
+  },
+);
+
+test(
+  'validates and forwards read-only registry and nearby entity queries',
+  { timeout: 20_000 },
+  async (t) => {
+    const host = await startHost(t, (req, res, body) => {
+      if (body.method === 'registry_query') {
+        success(res, body.requestId, {
+          kind: body.params.kind,
+          matches: ['minecraft:diamond'],
+        });
+        return;
+      }
+      if (body.method === 'nearby_entities') {
+        if (body.params.query === 'deny') {
+          sendJson(res, {
+            version: 1,
+            requestId: body.requestId,
+            ok: false,
+            error: { code: 'world_unavailable', message: 'No world loaded.' },
+          });
+          return;
+        }
+        success(res, body.requestId, {
+          dimension: 'minecraft:overworld',
+          origin: { x: 0, y: 64, z: 0 },
+          matches: [],
+          truncated: false,
+        });
+        return;
+      }
+      success(res, body.requestId, {});
+    });
+
+    const { client } = await startSession(t, host);
+
+    const listed = await client.listTools();
+    const registry = listed.tools.find((tool) => tool.name === 'registry_query');
+    const nearby = listed.tools.find((tool) => tool.name === 'nearby_entities');
+    assert.ok(registry);
+    assert.deepEqual(registry.inputSchema.required, ['kind']);
+    assert.deepEqual(registry.inputSchema.properties.kind.enum, [
+      'item',
+      'block',
+      'entity_type',
+      'sound',
+      'biome',
+      'dimension',
+      'structure',
+      'advancement',
+    ]);
+    assert.equal(registry.inputSchema.properties.limit.default, 20);
+    assert.ok(nearby);
+    assert.equal(nearby.inputSchema.properties.radius.default, 32);
+    assert.equal(nearby.inputSchema.properties.limit.default, 20);
+    assert.equal(host.requests.length, 0);
+
+    const invalidCalls = [
+      ['registry_query', { kind: 'loot' }],
+      ['registry_query', { kind: 'item', limit: 101 }],
+      ['registry_query', { kind: 'item', unexpected: true }],
+      ['nearby_entities', { radius: 0 }],
+      ['nearby_entities', { radius: 129 }],
+      ['nearby_entities', { typeId: 'zombie' }],
+      ['nearby_entities', { limit: 0 }],
+    ];
+    for (const [name, args] of invalidCalls) {
+      const rejected = await client.callTool({ name, arguments: args });
+      assert.equal(rejected.isError, true);
+      assert.equal(JSON.parse(rejected.content[0].text).code, 'invalid_params');
+    }
+    assert.equal(host.requests.length, 0);
+
+    const registryCall = await client.callTool({
+      name: 'registry_query',
+      arguments: { kind: 'item', query: 'diamond' },
+    });
+    assert.equal(registryCall.isError, undefined);
+    assert.deepEqual(JSON.parse(registryCall.content[0].text), {
+      kind: 'item',
+      matches: ['minecraft:diamond'],
+    });
+    assert.deepEqual(host.requests.at(-1).body.params, {
+      kind: 'item',
+      query: 'diamond',
+      limit: 20,
+    });
+
+    const nearbyCall = await client.callTool({
+      name: 'nearby_entities',
+      arguments: {},
+    });
+    assert.equal(nearbyCall.isError, undefined);
+    assert.deepEqual(JSON.parse(nearbyCall.content[0].text), {
+      dimension: 'minecraft:overworld',
+      origin: { x: 0, y: 64, z: 0 },
+      matches: [],
+      truncated: false,
+    });
+    assert.deepEqual(host.requests.at(-1).body.params, { radius: 32, limit: 20 });
+
+    const worldError = await client.callTool({
+      name: 'nearby_entities',
+      arguments: { radius: 8, query: 'deny' },
+    });
+    assert.equal(worldError.isError, true);
+    assert.deepEqual(JSON.parse(worldError.content[0].text), {
+      code: 'world_unavailable',
+      message: 'No world loaded.',
+    });
   },
 );
