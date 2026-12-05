@@ -2,12 +2,13 @@
 /** 独立、只读的当前内存偏好 JSON 查看器。 */
 import { computed, onScopeDispose, ref } from 'vue'
 
-import { useI18n, usePreferences } from './useWorkbench.ts'
+import { useHost, useI18n, usePreferences } from './useWorkbench.ts'
 import WorkbenchDialog from './WorkbenchDialog.vue'
 
 const emit = defineEmits<{ close: [] }>()
 const i18n = useI18n()
 const preferences = usePreferences()
+const host = useHost()
 const tick = ref(0)
 const copyState = ref<'idle' | 'copied' | 'failed'>('idle')
 
@@ -34,7 +35,7 @@ const copyMessage = computed(() => {
 
 async function copy(): Promise<void> {
   try {
-    await navigator.clipboard.writeText(text.value)
+    await host.clipboard.writeText(text.value)
     copyState.value = 'copied'
   } catch {
     copyState.value = 'failed'

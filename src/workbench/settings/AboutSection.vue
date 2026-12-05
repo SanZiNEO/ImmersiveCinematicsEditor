@@ -52,7 +52,7 @@ async function copyDiagnostics(): Promise<void> {
     .map((item) => `${item.severity}\t${item.source}\t${item.pluginId ?? ''}\t${item.message}\t${item.detail ?? ''}`)
     .join('\n')
   try {
-    await navigator.clipboard.writeText(text)
+    await host().clipboard.writeText(text)
   } catch {
     // 剪贴板不可用时不假装成功；诊断面板有同样的复制入口。
   }

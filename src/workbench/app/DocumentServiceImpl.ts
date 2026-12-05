@@ -17,7 +17,7 @@ import { metaKeys } from '../../core/doc/keys.ts'
 import { DocStore } from '../../core/doc/store.ts'
 import type { CommitResult } from '../../core/doc/store.ts'
 import type { DocCommand } from '../../core/doc/commands.ts'
-import type { AuthoringState, DocIssue, JsonObject, Selection } from '../../core/doc/types.ts'
+import type { AuthoringState, DocIssue, JsonObject, PreviewSyncState, Selection } from '../../core/doc/types.ts'
 import { ValidationBridge } from '../../core/doc/validate.ts'
 import type { ValidationTransport } from '../../core/doc/validate.ts'
 import type {
@@ -102,6 +102,10 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
       metaKeys: keys,
       store: this.store,
       ...(options.pushDebounceMs === undefined ? {} : { debounceMs: options.pushDebounceMs }),
+      onPreviewSync: (state) => {
+        this.reportPreviewSync(state)
+        this.emit()
+      },
     })
     this.bridge = new ValidationBridge({
       transport: options.transport,
@@ -820,11 +824,47 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
     if (previewError === undefined) {
       return
     }
+    const syncReason = this.store.derived.previewSync?.reason
+    if (syncReason !== undefined && previewError === `脚本推送失败，未开始播放: ${syncReason}`) {
+      return
+    }
     this.diagnostics.report({
       severity: 'warning',
       source: 'document',
       message: '文档已就绪，但预览未启动',
       detail: previewError,
+    })
+  }
+
+  /**
+   * 把模组回执原样转成诊断：离线、拒收与协议不支持分别显示。
+   *
+   * 这里只呈现模组已经返回的 reason / issues，不在编辑器重复校验脚本。
+   */
+  private reportPreviewSync(state: Readonly<PreviewSyncState>): void {
+    if (state.status === 'pending' || state.status === 'ready') {
+      return
+    }
+
+    const revision = `#${state.revision}`
+    const detail = [
+      state.reason ?? '',
+      ...state.issues.map((issue) => `- ${issue}`),
+    ].filter((line) => line.length > 0).join('\n')
+    let severity: 'warning' | 'error' = 'warning'
+    let message = `预览同步未获模组支持（修订 ${revision}）`
+    if (state.status === 'offline') {
+      message = `预览未连接游戏（修订 ${revision}）`
+    } else if (state.status === 'rejected') {
+      severity = 'error'
+      message = `预览脚本被模组拒绝（修订 ${revision}）`
+    }
+
+    this.diagnostics.report({
+      severity,
+      source: 'document',
+      message,
+      ...(detail.length === 0 ? {} : { detail }),
     })
   }
 

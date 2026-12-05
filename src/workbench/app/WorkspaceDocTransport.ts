@@ -35,7 +35,7 @@ export interface WorkspaceDocTransportOptions {
 }
 
 /** 未连游戏时的固定原因（不伪造成功）。 */
-const NO_PREVIEW = '游戏未运行：脚本已保存到工作区，但无法推送预览'
+const NO_PREVIEW = '游戏未运行或尚未连接，无法推送预览'
 
 /** 绝对路径（Windows 盘符 / UNC / POSIX），用于区分工作区相对路径。 */
 export function isAbsoluteScriptPath(path: string): boolean {
@@ -144,7 +144,7 @@ export class WorkspaceDocTransport implements DocTransport, ValidationTransport 
 
   async pushScript(script: string, sync?: PushSyncRequest): Promise<PushScriptResult> {
     if (this.preview === null) {
-      return { ok: false, reason: NO_PREVIEW }
+      return { ok: false, offline: true, reason: NO_PREVIEW }
     }
     return this.preview.pushScript(script, sync)
   }

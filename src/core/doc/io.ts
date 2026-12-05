@@ -26,7 +26,7 @@ import { cloneJson } from './json.ts'
 import { parseDoc } from './parse.ts'
 import { serializeDoc, serializeForPreview } from './serialize.ts'
 import type { DocStore } from './store.ts'
-import type { DocIssue, JsonObject, JsonValue, PreviewSyncStatus } from './types.ts'
+import type { DocIssue, JsonObject, JsonValue, PreviewSyncState, PreviewSyncStatus } from './types.ts'
 
 
 /** `editor.pushScript` 身份：每次活跃文档打开时生成，重连 / 编辑沿用同一身份。 */
@@ -43,6 +43,8 @@ export interface PushSyncRequest {
 export interface PushScriptResult {
   ok: boolean
   reason?: string
+  /** 宿主没有可用的游戏通道，此结果由宿主返回。 */
+  offline?: true
   /**
    * 服务端回显的身份；缺省 = 服务端不认识身份同步。
    *
@@ -93,6 +95,8 @@ export interface DocIoOptions {
   /** 内容哈希（测试注入；默认 SHA-256）。 */
   hash?: (text: string) => Promise<string>
   now?: () => number
+  /** 预览同步状态变化（供宿主把模组回执与连接状态写入诊断）。 */
+  onPreviewSync?: (state: Readonly<PreviewSyncState>) => void
 }
 
 /** 打开结果。 */
@@ -245,6 +249,7 @@ export class DocIo {
   private readonly debounceMs: number
   private readonly hash: (text: string) => Promise<string>
   private readonly now: () => number
+  private readonly onPreviewSync: ((state: Readonly<PreviewSyncState>) => void) | undefined
 
   private binding: DocBinding | null = null
   private fingerprint: string | null = null
@@ -273,6 +278,7 @@ export class DocIo {
     this.debounceMs = options.debounceMs ?? 160
     this.hash = options.hash ?? sha256Hex
     this.now = options.now ?? (() => Date.now())
+    this.onPreviewSync = options.onPreviewSync
     this.unsubscribe = this.store.subscribe((event) => {
       if (event === 'commit' || event === 'undo' || event === 'redo' || event === 'external') {
         this.schedulePush()
@@ -350,7 +356,7 @@ export class DocIo {
       : { ok: true, issues, previewError: `脚本推送失败，未开始播放: ${started.reason}` }
   }
 
-  /** 新建：服务端模板 + 编辑器骨架；新建即脏，不自动保存。 */
+  /** 新建：由宿主预留路径，使用编辑器模板或骨架；新建即脏，不自动保存。 */
   async newDocument(): Promise<OpenResult> {
     const request = ++this.documentRequest
     let created: { path: string; doc: JsonValue }
@@ -612,7 +618,7 @@ export class DocIo {
   /**
    * 打开 / 新建后的预览启动：推送 → seek(0) → play。
    *
-   * 推送失败只表示预览不可用（离线 / 游戏未运行）：文档已进入 store，保持可用；
+   * 推送失败（离线、回执不受支持或模组拒收）时，文档保持可用；
    * 推送成功后 seek / play 失败仍是真错误，交给调用方如实返回。
    */
   private async startPreview(
@@ -773,6 +779,13 @@ export class DocIo {
       return { ok: false, reason: '文档已切换，旧推送回执已忽略', documentId, revision }
     }
 
+    if (result.offline === true) {
+      const reason = result.reason ?? '未连接游戏'
+      this.store.markPreviewStale()
+      this.recordSync(documentId, revision, 'offline', reason)
+      return { ok: false, reason, documentId, revision }
+    }
+
     if (sync !== undefined) {
       const echoedId = result.documentId
       const echoedRevision = result.revision
@@ -822,13 +835,15 @@ export class DocIo {
     reason?: string,
     issues?: readonly string[],
   ): void {
-    this.store.derived.previewSync = {
+    const state: PreviewSyncState = {
       documentId,
       revision,
       status,
       ...(reason === undefined ? {} : { reason }),
       issues: issues === undefined ? [] : [...issues],
     }
+    this.store.derived.previewSync = state
+    this.onPreviewSync?.(state)
   }
 
   private catalogHash(): string {

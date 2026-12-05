@@ -143,6 +143,11 @@ const workbench = {
     revealUserData: () => ipcRenderer.send('storage:reveal'),
   },
 
+  // 纯文本写入；主进程只接受可信主窗口，不开放剪贴板读取。
+  clipboard: {
+    writeText: (text) => ipcRenderer.invoke('clipboard:write-text', text),
+  },
+
   // 工作区：直接读写 <gameDir>/immersive_cinematics（不经模组）。
   workspace: {
     root: () => ipcRenderer.invoke('workspace:root'),

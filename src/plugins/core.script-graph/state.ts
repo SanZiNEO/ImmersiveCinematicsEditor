@@ -199,31 +199,6 @@ function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback
 }
 
-/** 剪贴板写入（Electron / 浏览器都尝试；失败返回 false）。 */
-async function writeClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard !== undefined && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    // 继续尝试旧通道。
-  }
-  try {
-    const area = document.createElement('textarea')
-    area.value = text
-    area.style.position = 'fixed'
-    area.style.opacity = '0'
-    document.body.appendChild(area)
-    area.select()
-    const copied = document.execCommand('copy')
-    area.remove()
-    return copied
-  } catch {
-    return false
-  }
-}
-
 /** 新建脚本后、面板可能已切页时的选中记忆。 */
 let pendingSelectionPath: string | null = null
 
@@ -1394,7 +1369,16 @@ export class GraphController {
   }
 
   async copyPath(path: string): Promise<void> {
-    const copied = await writeClipboard(path)
+    const host = this.services?.get(HOST_SERVICE)
+    let copied = false
+    if (host !== undefined) {
+      try {
+        await host.clipboard.writeText(path)
+        copied = true
+      } catch {
+        // 统一按宿主剪贴板失败反馈。
+      }
+    }
     this.notify(copied ? `已复制路径：${path}` : '复制失败：剪贴板不可用', copied ? 'info' : 'warning')
   }
 

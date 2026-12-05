@@ -11,6 +11,7 @@
  */
 import type { MenuState } from '../../api/commands.ts'
 import type {
+  ClipboardPort,
   DraftPort,
   DraftRecord,
   DraftSummary,
@@ -168,6 +169,35 @@ class BrowserMenu implements MenuPort {
   }
 }
 
+class BrowserClipboard implements ClipboardPort {
+  async writeText(text: string): Promise<void> {
+    if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text)
+        return
+      } catch {
+        // 浏览器权限不可用时继续尝试旧通道。
+      }
+    }
+    if (typeof document === 'undefined') {
+      throw new Error('当前环境没有剪贴板')
+    }
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    try {
+      area.select()
+      if (!document.execCommand('copy')) {
+        throw new Error('浏览器拒绝写入剪贴板')
+      }
+    } finally {
+      area.remove()
+    }
+  }
+}
+
 class MemoryStorage implements StoragePort {
   private readonly files = new Map<string, string>()
 
@@ -287,6 +317,7 @@ export class BrowserHost implements HostPort {
   readonly menu = new BrowserMenu()
   readonly storage = new MemoryStorage()
   readonly workspace = new MemoryWorkspace()
+  readonly clipboard = new BrowserClipboard()
 }
 
 export function createBrowserHost(): HostPort {

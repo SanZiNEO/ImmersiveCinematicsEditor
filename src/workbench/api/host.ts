@@ -254,6 +254,11 @@ export interface AutomationHostPort {
   createScript?(path: string, text: string): Promise<boolean>
 }
 
+/** 宿主剪贴板端口：只提供纯文本写入，不暴露系统剪贴板读取。 */
+export interface ClipboardPort {
+  writeText(text: string): Promise<void>
+}
+
 /** 宿主能力集合。 */
 export interface HostPort {
   readonly kind: 'electron' | 'browser'
@@ -268,6 +273,7 @@ export interface HostPort {
   readonly menu: MenuPort
   readonly storage: StoragePort
   readonly workspace: WorkspacePort
+  readonly clipboard: ClipboardPort
   readonly automation?: AutomationHostPort
   readonly legacy?: LegacyMigrationPort
 }

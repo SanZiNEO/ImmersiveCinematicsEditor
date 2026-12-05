@@ -13,7 +13,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { JsonObject, JsonValue } from '../../../core/doc/types.ts'
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
-import { DOCUMENT_SERVICE, RESOURCE_SERVICE } from '../../../workbench/api/tokens.ts'
+import { DOCUMENT_SERVICE, HOST_SERVICE, RESOURCE_SERVICE } from '../../../workbench/api/tokens.ts'
 import type { MediaResourceServicePort } from '../../../workbench/api/resources.ts'
 import {
   extensionOf,
@@ -285,8 +285,13 @@ function fill(): void {
 
 async function copyPath(): Promise<void> {
   if (selectedFile.value === null) return
+  const host = ctx.services.get(HOST_SERVICE)
+  if (host === undefined) {
+    notice.value = `复制失败；路径为 ${selectedFile.value}`
+    return
+  }
   try {
-    await navigator.clipboard.writeText(selectedFile.value)
+    await host.clipboard.writeText(selectedFile.value)
     notice.value = `已复制路径：${selectedFile.value}`
   } catch {
     notice.value = `复制失败；路径为 ${selectedFile.value}`

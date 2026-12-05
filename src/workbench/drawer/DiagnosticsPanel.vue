@@ -8,12 +8,14 @@
 import { computed, inject, onBeforeUnmount, ref } from 'vue'
 import type { Diagnostic, DiagnosticSeverity, DiagnosticSink, DiagnosticSource } from '../api/diagnostics.ts'
 import type { I18nApi, Locale } from '../api/context.ts'
-import { DIAGNOSTICS_SERVICE, I18N_SERVICE } from '../api/tokens.ts'
+import type { HostPort } from '../api/host.ts'
+import { DIAGNOSTICS_SERVICE, HOST_SERVICE, I18N_SERVICE } from '../api/tokens.ts'
 import { WORKBENCH_SERVICES_KEY } from '../host/panelContext.ts'
 
 const services = inject(WORKBENCH_SERVICES_KEY, null)
 const sink: DiagnosticSink | undefined = services?.get(DIAGNOSTICS_SERVICE)
 const i18n: I18nApi | undefined = services?.get(I18N_SERVICE)
+const host: HostPort | undefined = services?.get(HOST_SERVICE)
 
 const items = ref<readonly Diagnostic[]>(sink?.list() ?? [])
 const filter = ref<'all' | DiagnosticSource>('all')
@@ -113,8 +115,12 @@ function textOf(item: Diagnostic): string {
 }
 
 async function copy(text: string): Promise<void> {
+  if (host === undefined) {
+    copyState.value = 'failed'
+    return
+  }
   try {
-    await navigator.clipboard.writeText(text)
+    await host.clipboard.writeText(text)
     copyState.value = 'copied'
   } catch {
     copyState.value = 'failed'

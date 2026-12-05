@@ -6,7 +6,8 @@
  * 连续两次错误后提供“禁用该面板”（由父层执行），不禁用整个插件。
  */
 import { inject, onErrorCaptured, ref } from 'vue'
-import { DIAGNOSTICS_SERVICE } from '../api/tokens.ts'
+import type { HostPort } from '../api/host.ts'
+import { DIAGNOSTICS_SERVICE, HOST_SERVICE } from '../api/tokens.ts'
 import type { DiagnosticSink } from '../api/diagnostics.ts'
 import { WORKBENCH_SERVICES_KEY } from './panelContext.ts'
 
@@ -20,6 +21,7 @@ const emit = defineEmits<{ disable: [] }>()
 
 const services = inject(WORKBENCH_SERVICES_KEY, null)
 const diagnostics: DiagnosticSink | undefined = services?.get(DIAGNOSTICS_SERVICE)
+const host: HostPort | undefined = services?.get(HOST_SERVICE)
 
 const errorMessage = ref('')
 const errorDetail = ref('')
@@ -67,8 +69,12 @@ async function copyDiagnostics(): Promise<void> {
     `错误: ${errorMessage.value}`,
     errorDetail.value,
   ].join('\n')
+  if (host === undefined) {
+    copyState.value = 'failed'
+    return
+  }
   try {
-    await navigator.clipboard.writeText(text)
+    await host.clipboard.writeText(text)
     copyState.value = 'copied'
   } catch {
     copyState.value = 'failed'

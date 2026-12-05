@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, screen, session, shell } = require('electron')
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, screen, session, shell } = require('electron')
 const crypto = require('crypto')
 const fs = require('fs')
 const fsp = require('node:fs/promises')
@@ -1806,6 +1806,12 @@ function registerIpcHandlers() {
       }
     }
     return text
+  })
+
+  // 只写纯文本；handleMain 已限制为可信主窗口的主 frame。
+  handleMain('clipboard:write-text', (text) => {
+    if (typeof text !== 'string') throw new Error('clipboard: 只接受文本')
+    clipboard.writeText(text)
   })
 
   handleMain('storage:write', async (name, text) => {

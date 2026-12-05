@@ -26,6 +26,7 @@ import type {
   SegmentSelection,
 } from '../../../features/effects/types.ts'
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
+import { HOST_SERVICE } from '../../../workbench/api/tokens.ts'
 import EffectKeyframeGroup from './EffectKeyframeGroup.vue'
 import PropertyValueForm from '../../../features/effects/panels/PropertyValueForm.vue'
 import type {
@@ -153,8 +154,10 @@ function removeCurrentFrame(): void {
 
 async function copyPath(): Promise<void> {
   closeMenu()
+  const host = ctx.services.get(HOST_SERVICE)
   try {
-    await navigator.clipboard.writeText(props.row.path)
+    if (host === undefined) throw new Error('宿主剪贴板不可用')
+    await host.clipboard.writeText(props.row.path)
     copyNotice.value = '已复制路径'
   } catch {
     copyNotice.value = `复制失败：${props.row.path}`
