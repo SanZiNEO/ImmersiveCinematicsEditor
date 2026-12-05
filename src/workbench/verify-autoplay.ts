@@ -55,6 +55,12 @@ interface FixtureOptions {
   debounceMs?: number
   /** 挂起第一次推送，用于验证切换文档时旧回执不得 seek / play。 */
   holdPush?: boolean
+  /** 挂起第一次 load，用于验证更新的打开请求优先。 */
+  holdFirstLoad?: boolean
+  /** 挂起第一次指纹读取，用于验证旧请求不得覆盖新文档。 */
+  holdFirstFingerprint?: boolean
+  /** 挂起第一次 newScript，用于验证更新的打开请求优先于旧新建。 */
+  holdFirstNew?: boolean
 }
 
 interface PushCall {
@@ -68,19 +74,52 @@ function makeIo(options: FixtureOptions = {}): {
   pushes: PushCall[]
   store: DocStore
   releasePush: () => void
+  releaseLoad: () => void
+  releaseFingerprint: () => void
+  releaseNew: () => void
 } {
   const calls: string[] = []
   const pushes: PushCall[] = []
   let releasePush = (): void => undefined
+  let releaseLoad = (): void => undefined
+  let releaseFingerprint = (): void => undefined
+  let releaseNew = (): void => undefined
   let heldPush: Promise<void> | null = options.holdPush === true
     ? new Promise<void>((resolve) => { releasePush = resolve })
+    : null
+  let heldLoad: Promise<void> | null = options.holdFirstLoad === true
+    ? new Promise<void>((resolve) => { releaseLoad = resolve })
+    : null
+  let heldFingerprint: Promise<void> | null = options.holdFirstFingerprint === true
+    ? new Promise<void>((resolve) => { releaseFingerprint = resolve })
+    : null
+  let heldNew: Promise<void> | null = options.holdFirstNew === true
+    ? new Promise<void>((resolve) => { releaseNew = resolve })
     : null
   const transport: DocTransport = {
     documentSync: true,
     async load(path) {
       calls.push(`load:${path}`)
+      if (heldLoad !== null) {
+        const gate = heldLoad
+        heldLoad = null
+        await gate
+      }
       return { path, doc: sample }
     },
+    ...(options.holdFirstFingerprint === true
+      ? {
+          async loadRaw(path: string) {
+            calls.push(`fingerprint:${path}`)
+            if (heldFingerprint !== null) {
+              const gate = heldFingerprint
+              heldFingerprint = null
+              await gate
+            }
+            return JSON.stringify(sample)
+          },
+        }
+      : {}),
     async save(path) {
       calls.push(`save:${path}`)
       return { path }
@@ -110,6 +149,11 @@ function makeIo(options: FixtureOptions = {}): {
     },
     async newScript() {
       calls.push('new')
+      if (heldNew !== null) {
+        const gate = heldNew
+        heldNew = null
+        await gate
+      }
       return { path: 'untitled-1.json', doc: sample }
     },
     async newTemplate() {
@@ -140,6 +184,15 @@ function makeIo(options: FixtureOptions = {}): {
     store,
     releasePush: () => {
       releasePush()
+    },
+    releaseLoad: () => {
+      releaseLoad()
+    },
+    releaseFingerprint: () => {
+      releaseFingerprint()
+    },
+    releaseNew: () => {
+      releaseNew()
     },
   }
 }
@@ -242,6 +295,25 @@ check('编辑推送不 seek/play',
   identity.calls.filter((call) => call.startsWith('seek') || call === 'play').length === 0,
   identity.calls)
 
+identity.calls.length = 0
+const pushCountBeforeExternal = identity.pushes.length
+const externalRoot = JSON.parse(JSON.stringify(identity.store.doc?.root ?? {})) as JsonObject
+const externalMeta = isJsonObject(externalRoot.meta) ? externalRoot.meta : null
+if (externalMeta !== null) externalMeta.name = 'External'
+check('外部同步 applyExternal 成功',
+  externalMeta !== null && identity.store.applyExternal(externalRoot), externalRoot)
+const externalPush = await identity.io.flushPendingPush()
+check('外部同步后推送成功', externalPush.ok, externalPush)
+check('外部同步仍推送同一文档',
+  identity.pushes.length === pushCountBeforeExternal + 1
+  && identity.pushes.at(-1)?.sync?.documentId === firstPush?.sync?.documentId,
+  identity.pushes.map((push) => push.sync))
+check('外部同步推送 mode=update',
+  identity.pushes.at(-1)?.sync?.mode === 'update', identity.pushes.at(-1)?.sync)
+check('外部同步不 seek/play',
+  identity.calls.filter((call) => call.startsWith('seek') || call === 'play').length === 0,
+  identity.calls)
+
 // ── 回执缺身份：模组不支持此同步，前端不宣告成功 ─────────────
 const noEcho = makeIo({ pushEcho: false })
 const noEchoResult = await noEcho.io.open('no-echo.json')
@@ -272,6 +344,49 @@ check('快速切换：旧文档回执不再启动预览', firstSettled.ok, first
 check('快速切换：最后一次推送属于新文档',
   switching.pushes.at(-1)?.sync?.documentId === switching.io.currentDocumentId(),
   switching.pushes.map((push) => push.sync))
+
+// ── 打开 / 新建竞态：后发请求优先，旧异步阶段不得覆盖新文档 ─────
+const loadRace = makeIo({ holdFirstLoad: true })
+const staleLoadOpen = loadRace.io.open('stale-load.json')
+await waitUntil(() => loadRace.calls.includes('load:stale-load.json'))
+const newerLoadOpen = await loadRace.io.open('newer-load.json')
+loadRace.releaseLoad()
+const staleLoadResult = await staleLoadOpen
+check('旧打开请求被更新请求取代', !staleLoadResult.ok, staleLoadResult)
+check('旧打开请求不覆盖新文档', loadRace.store.session.currentPath === 'newer-load.json'
+  && newerLoadOpen.ok, { path: loadRace.store.session.currentPath, newerLoadOpen })
+check('旧打开请求不重复启动预览',
+  loadRace.calls.filter((call) => call === 'seek:0').length === 1
+  && loadRace.calls.filter((call) => call === 'play').length === 1,
+  loadRace.calls)
+
+const fingerprintRace = makeIo({ holdFirstFingerprint: true })
+const staleFingerprintOpen = fingerprintRace.io.open('stale-fingerprint.json')
+await waitUntil(() => fingerprintRace.calls.includes('fingerprint:stale-fingerprint.json'))
+const newerFingerprintOpen = await fingerprintRace.io.open('newer-fingerprint.json')
+fingerprintRace.releaseFingerprint()
+const staleFingerprintResult = await staleFingerprintOpen
+check('旧指纹回执被更新请求取代', !staleFingerprintResult.ok, staleFingerprintResult)
+check('旧指纹回执不覆盖新文档', fingerprintRace.store.session.currentPath === 'newer-fingerprint.json'
+  && newerFingerprintOpen.ok, { path: fingerprintRace.store.session.currentPath, newerFingerprintOpen })
+check('旧指纹回执不重复启动预览',
+  fingerprintRace.calls.filter((call) => call === 'seek:0').length === 1
+  && fingerprintRace.calls.filter((call) => call === 'play').length === 1,
+  fingerprintRace.calls)
+
+const newRace = makeIo({ holdFirstNew: true })
+const staleNew = newRace.io.newDocument()
+await waitUntil(() => newRace.calls.includes('new'))
+const newerOpen = await newRace.io.open('wins-over-new.json')
+newRace.releaseNew()
+const staleNewResult = await staleNew
+check('旧新建请求被更新打开请求取代', !staleNewResult.ok, staleNewResult)
+check('旧新建请求不覆盖新文档', newRace.store.session.currentPath === 'wins-over-new.json'
+  && newerOpen.ok, { path: newRace.store.session.currentPath, newerOpen })
+check('旧新建请求不重复启动预览',
+  newRace.calls.filter((call) => call === 'seek:0').length === 1
+  && newRace.calls.filter((call) => call === 'play').length === 1,
+  newRace.calls)
 
 void docText
 console.log(`summary ok=${ok} fail=${fail}`)

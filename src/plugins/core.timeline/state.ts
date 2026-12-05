@@ -1080,7 +1080,7 @@ export class TimelineController {
       if (token !== this.playGateToken || !delivered || this.disposed || !preview.connected()) {
         return
       }
-      preview.play(start, end)
+      this.startRangeWhenSynced(preview, start, end)
     })
   }
 
@@ -1840,9 +1840,18 @@ export class TimelineController {
    * 避免游戏播放旧脚本。推送失败 / 被新意图取代则不播放。
    */
   private startWhenSynced(preview: PreviewServicePort, target: number | null): boolean {
+    return this.runAfterPreviewFlush(() => this.startPlay(preview, target))
+  }
+
+  /** 事件预览保留自己的起止范围，但同样先推送待发修订并经过播放门。 */
+  private startRangeWhenSynced(preview: PreviewServicePort, start: number, end: number): boolean {
+    return this.runAfterPreviewFlush(() => preview.play(start, end))
+  }
+
+  private runAfterPreviewFlush(start: () => void): boolean {
     const flush = this.documents.flushPreview?.()
     if (flush === null || flush === undefined) {
-      this.startPlay(preview, target)
+      start()
       return true
     }
     const token = ++this.playGateToken
@@ -1860,7 +1869,7 @@ export class TimelineController {
         this.notify(this.transportReason.value ?? '未连接播放端', 'warning')
         return
       }
-      this.startPlay(preview, target)
+      start()
     })
     return true
   }

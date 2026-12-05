@@ -122,9 +122,20 @@ export function installFakeWebUi(initial: Record<string, unknown>): void {
         case 'script.validate':
           respond('script.validate', { ok: true, issues: [] })
           return
-        case 'editor.pushScript':
-          respond('editor.pushScript', { ok: true })
+        case 'editor.pushScript': {
+          const push = isObject(envelope.data) ? envelope.data : {}
+          const documentId = typeof push.documentId === 'string' ? push.documentId : undefined
+          const revision = typeof push.revision === 'number' && Number.isFinite(push.revision)
+            ? push.revision
+            : undefined
+          respond('editor.ack', {
+            op: 'pushScript',
+            ok: true,
+            ...(documentId === undefined ? {} : { documentId }),
+            ...(revision === undefined ? {} : { revision }),
+          })
           return
+        }
         case 'editor.seek':
           respond('editor.seek', {})
           return

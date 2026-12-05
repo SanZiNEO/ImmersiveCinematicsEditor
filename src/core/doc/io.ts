@@ -256,6 +256,8 @@ export class DocIo {
   private pushedIdentity: { documentId: string; revision: number } | null = null
   /** 会话代际：切换文档后旧推送回执不得再写状态 / seek / play。 */
   private pushGeneration = 0
+  /** 打开 / 新建请求序号：最新发起的请求独占发布与预览启动。 */
+  private documentRequest = 0
   /** 单飞队列：同一时刻只有一个 `editor.pushScript` 在途，其余等最新修订。 */
   private pushing = false
   private readonly pushQueue: Array<{
@@ -272,7 +274,7 @@ export class DocIo {
     this.hash = options.hash ?? sha256Hex
     this.now = options.now ?? (() => Date.now())
     this.unsubscribe = this.store.subscribe((event) => {
-      if (event === 'commit' || event === 'undo' || event === 'redo') {
+      if (event === 'commit' || event === 'undo' || event === 'redo' || event === 'external') {
         this.schedulePush()
       }
     })
@@ -299,6 +301,13 @@ export class DocIo {
 
   /** 打开：load → parseDoc → 绑定 → 指纹 → 推送 → seek(0) → play。 */
   async open(path: string): Promise<OpenResult> {
+    return this.openInternal(path, ++this.documentRequest)
+  }
+
+  private async openInternal(path: string, request: number): Promise<OpenResult> {
+    if (!this.isCurrentRequest(request)) {
+      return this.supersededResult()
+    }
     let loaded: { path: string; doc: JsonValue }
     try {
       loaded = await this.transport.load(path)
@@ -309,6 +318,9 @@ export class DocIo {
         error: `script.load 失败: ${error instanceof Error ? error.message : String(error)}`,
       }
     }
+    if (!this.isCurrentRequest(request)) {
+      return this.supersededResult()
+    }
     const parsed = parseDoc(loaded.doc, { metaKeys: this.metaKeys })
     if (!parsed.ok) {
       return { ok: false, issues: parsed.issues, error: '文档无法进入编辑器（parseDoc 失败）' }
@@ -316,14 +328,20 @@ export class DocIo {
 
     this.store.open(parsed.doc, loaded.path)
     this.startSession()
+    const generation = this.pushGeneration
+    const documentId = this.documentId
     this.binding = bindDocument(parsed.doc, this.catalog, this.catalogHash(), this.store.registry)
     this.store.setCatalogHash(this.binding.catalogHash)
     this.store.setCatalogIssues([])
     this.store.recomputeDerived()
-    this.fingerprint = await fingerprintOf(this.transport, loaded.path, this.hash)
+    const fingerprint = await fingerprintOf(this.transport, loaded.path, this.hash)
+    if (!this.isCurrentRequest(request) || !this.isLive(generation, documentId)) {
+      return this.supersededResult()
+    }
+    this.fingerprint = fingerprint
 
     const issues: DocIssue[] = [...parsed.issues, ...this.store.derived.localIssues]
-    const started = await this.startPreview()
+    const started = await this.startPreview(request, generation, documentId)
     if (!started.ok && !started.unavailable) {
       return { ok: false, issues, error: started.error }
     }
@@ -334,6 +352,7 @@ export class DocIo {
 
   /** 新建：服务端模板 + 编辑器骨架；新建即脏，不自动保存。 */
   async newDocument(): Promise<OpenResult> {
+    const request = ++this.documentRequest
     let created: { path: string; doc: JsonValue }
     try {
       created = await this.transport.newScript()
@@ -343,6 +362,9 @@ export class DocIo {
         issues: [],
         error: `script.new 失败: ${error instanceof Error ? error.message : String(error)}`,
       }
+    }
+    if (!this.isCurrentRequest(request)) {
+      return this.supersededResult()
     }
     let template: JsonValue | null
     try {
@@ -355,6 +377,9 @@ export class DocIo {
         issues: [],
         error: `示例脚本加载失败: ${error instanceof Error ? error.message : String(error)}`,
       }
+    }
+    if (!this.isCurrentRequest(request)) {
+      return this.supersededResult()
     }
     const skeleton = buildNewDoc(this.catalog)
     const merged: JsonObject = template !== null
@@ -371,6 +396,8 @@ export class DocIo {
 
     this.store.open(parsed.doc, created.path)
     this.startSession()
+    const generation = this.pushGeneration
+    const documentId = this.documentId
     this.binding = bindDocument(parsed.doc, this.catalog, this.catalogHash(), this.store.registry)
     this.store.setCatalogHash(this.binding.catalogHash)
     this.store.markDirty()
@@ -378,7 +405,7 @@ export class DocIo {
     this.store.recomputeDerived()
 
     const issues: DocIssue[] = [...this.store.derived.localIssues]
-    const started = await this.startPreview()
+    const started = await this.startPreview(request, generation, documentId)
     if (!started.ok && !started.unavailable) {
       return { ok: false, issues, error: started.error }
     }
@@ -397,6 +424,7 @@ export class DocIo {
     path: string,
     createScript: (path: string, text: string) => Promise<boolean>,
   ): Promise<OpenResult> {
+    const request = ++this.documentRequest
     const skeleton = buildNewDoc(this.catalog)
     const parsed = parseDoc(skeleton, { metaKeys: this.metaKeys })
     if (!parsed.ok) {
@@ -413,10 +441,13 @@ export class DocIo {
         error: `脚本创建失败: ${error instanceof Error ? error.message : String(error)}`,
       }
     }
+    if (!this.isCurrentRequest(request)) {
+      return this.supersededResult()
+    }
     if (!created) {
       return { ok: false, issues: [], error: `目标脚本已存在，未覆盖: ${path}` }
     }
-    return this.open(path)
+    return this.openInternal(path, request)
   }
 
   /**
@@ -565,6 +596,7 @@ export class DocIo {
    * 由文档服务在 `close()` 时调用；`open` / `newDocument` 内部会自动切换会话。
    */
   closeSession(): void {
+    this.documentRequest += 1
     this.pushGeneration += 1
     clearTimeout(this.pushTimer)
     this.pushTimer = undefined
@@ -583,20 +615,24 @@ export class DocIo {
    * 推送失败只表示预览不可用（离线 / 游戏未运行）：文档已进入 store，保持可用；
    * 推送成功后 seek / play 失败仍是真错误，交给调用方如实返回。
    */
-  private async startPreview(): Promise<
+  private async startPreview(
+    request: number,
+    generation: number,
+    documentId: string | null,
+  ): Promise<
     | { ok: true }
     | { ok: false; unavailable: true; reason: string }
     | { ok: false; unavailable: false; error: string }
   > {
-    const generation = this.pushGeneration
-    const documentId = this.documentId
+    if (!this.isCurrentRequest(request) || !this.isLive(generation, documentId)) {
+      return { ok: false, unavailable: true, reason: '文档已切换，旧预览启动已取消' }
+    }
     const pushed = await this.push()
+    if (!this.isCurrentRequest(request) || !this.isLive(generation, documentId)) {
+      return { ok: false, unavailable: true, reason: '文档已切换，旧预览启动已取消' }
+    }
     if (!pushed.ok) {
       return { ok: false, unavailable: true, reason: pushed.reason ?? 'unknown' }
-    }
-    // 推送在途期间切换了文档：旧回执到此为止，绝不再 seek / play。
-    if (!this.isLive(generation, documentId)) {
-      return { ok: false, unavailable: true, reason: '文档已切换，旧预览启动已取消' }
     }
     try {
       await this.transport.seek(0)
@@ -607,7 +643,7 @@ export class DocIo {
         error: `定位到 0 秒失败，未开始播放: ${error instanceof Error ? error.message : String(error)}`,
       }
     }
-    if (!this.isLive(generation, documentId)) {
+    if (!this.isCurrentRequest(request) || !this.isLive(generation, documentId)) {
       return { ok: false, unavailable: true, reason: '文档已切换，旧预览启动已取消' }
     }
     try {
@@ -650,6 +686,18 @@ export class DocIo {
       && documentId !== null
       && documentId === this.documentId
       && this.store.doc !== null
+  }
+
+  private isCurrentRequest(request: number): boolean {
+    return request === this.documentRequest
+  }
+
+  private supersededResult(): OpenResult {
+    return {
+      ok: false,
+      issues: [],
+      error: '文档请求已被更新的打开或新建请求取代',
+    }
   }
 
   /** 单飞循环：每次处理队列里的一批等待者，只发最新修订。 */

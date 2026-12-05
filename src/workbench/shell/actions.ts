@@ -7,7 +7,6 @@
 import type { I18nApi, StatusApi } from '../api/context.ts'
 import type { DocumentService } from '../api/documents.ts'
 import type { FileDialogPort, HostPort } from '../api/host.ts'
-import type { JsonValue } from '../../core/doc/types.ts'
 import type { PageRouter } from '../api/registries.ts'
 import type { PreferencesApi, RecentProject } from '../api/preferences.ts'
 import { runUnsavedGuard } from './unsavedGuard.ts'
@@ -49,8 +48,6 @@ export class ShellActions {
   private settingsHandler: ((sectionId?: string) => void) | null = null
   private onboardingHandler: (() => void) | null = null
   private preferencesJsonHandler: (() => void) | null = null
-  /** 显式模板入口保留的处理器；普通新建不再消费它。 */
-  private newTemplateHandler: (() => Promise<JsonValue> | JsonValue) | null = null
 
   constructor(deps: ShellActionsDeps) {
     this.deps = deps
@@ -206,10 +203,6 @@ export class ShellActions {
 
   setPreferencesJsonHandler(handler: (() => void) | null): void {
     this.preferencesJsonHandler = handler
-  }
-
-  setNewTemplateHandler(handler: (() => Promise<JsonValue> | JsonValue) | null): void {
-    this.newTemplateHandler = handler
   }
 
   /** 提示。 */
