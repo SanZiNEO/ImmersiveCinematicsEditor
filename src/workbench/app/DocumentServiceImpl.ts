@@ -28,6 +28,7 @@ import type {
   DocumentService,
   DocumentSummary,
   OpenOutcome,
+  PreviewSyncSummary,
   PreviewRange,
   SaveOutcome,
   ScriptView,
@@ -661,19 +662,24 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
   }
 
   /**
-   * 连接建立后重推当前文档并从 0 秒播放。
+   * 连接建立后重推当前文档。
    *
-   * 只在已有活动文档时生效；没有任何文档时不凭空创建。失败上抛给调用方决定提示。
+   * `replace` 让模组重新装载当前脚本；断开前已暂停（`resumePlaying=false`）时只恢复到
+   * 原时间点，不重新播放。只在已有活动文档时生效；失败上抛给调用方决定提示。
    */
-  async replayAndPlay(): Promise<void> {
+  async replayAfterReconnect(options: { resumePlaying: boolean; time: number }): Promise<void> {
     if (!this.io.hasDocument()) {
       return
     }
-    const pushed = await this.io.push()
+    const pushed = await this.io.push({ force: true, mode: 'replace' })
     if (!pushed.ok) {
       throw new Error(pushed.reason ?? '推送当前脚本失败')
     }
-    await this.io.playFromZero()
+    const time = Number.isFinite(options.time) ? Math.max(0, options.time) : 0
+    await this.io.seekTo(time)
+    if (options.resumePlaying) {
+      await this.io.play()
+    }
   }
 
   async newDoc(): Promise<OpenOutcome> {
@@ -729,9 +735,41 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
     return result.ok ? { ok: true } : { ok: false, ...(result.reason === undefined ? {} : { reason: result.reason }) }
   }
 
+  /** 待发修订先推送（无待发时同步返回 `null`，保持调用方的同步播放语义）。 */
+  flushPreview(): Promise<{ ok: boolean; reason?: string }> | null {
+    if (!this.io.hasPendingPush()) {
+      return null
+    }
+    return this.io.flushPendingPush().then((result) => result.ok
+      ? { ok: true }
+      : { ok: false, ...(result.reason === undefined ? {} : { reason: result.reason }) })
+  }
+
+  /** 最近一次预览同步状态（`null` = 当前没有文档 / 尚未推送）。 */
+  previewSync(): PreviewSyncSummary | null {
+    const state = this.store.derived.previewSync
+    if (state === null) {
+      return null
+    }
+    return {
+      documentId: state.documentId,
+      revision: state.revision,
+      status: state.status,
+      ...(state.reason === undefined ? {} : { reason: state.reason }),
+      issues: [...state.issues],
+    }
+  }
+
   async seekPreview(time: number): Promise<void> {
     if (!Number.isFinite(time)) {
       return
+    }
+    // 定位前先把待发修订推给游戏，避免定位落在旧脚本上。
+    if (this.io.hasPendingPush()) {
+      const pushed = await this.io.flushPendingPush()
+      if (!pushed.ok && this.previewConnected()) {
+        throw new Error(`定位前推送修订失败：${pushed.reason ?? '未知原因'}`)
+      }
     }
     await this.transport.seek(Math.max(0, time))
   }
@@ -751,6 +789,7 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
   close(): void {
     this.bridge.cancel()
     this.clearDraftTimer()
+    this.io.closeSession()
     this.store.close()
     this.emit()
   }

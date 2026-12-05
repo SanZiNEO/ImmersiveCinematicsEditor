@@ -303,7 +303,8 @@ export class WorkbenchApp {
       workspace: this.host.workspace,
       files: this.host.files,
       preview: {
-        pushScript: (script) => webUiTransport.pushScript(script),
+        documentSync: webUiTransport.documentSync,
+        pushScript: (script, sync) => webUiTransport.pushScript(script, sync),
         seek: (time) => webUiTransport.seek(time),
         play: () => webUiTransport.playNow(),
         validate: (doc) => webUiTransport.validate(doc),
@@ -658,13 +659,19 @@ export class WorkbenchApp {
     })
   }
 
-  /** 连接建立后重推并播放当前文档；单次连接只触发一次，失败如实提示。 */
+  /**
+   * 连接建立后重推当前文档；断开前已暂停时只恢复位置，不误续播放。
+   */
   private async replayActiveDocument(): Promise<void> {
+    const playback = this.transport?.playback() ?? { time: 0, playing: false }
     try {
-      await this.documents.replayAndPlay()
+      await this.documents.replayAfterReconnect({
+        resumePlaying: playback.playing,
+        time: playback.time,
+      })
     } catch (error) {
       this.status.notify(
-        `连接后自动播放失败: ${error instanceof Error ? error.message : String(error)}`,
+        `连接后重推当前脚本失败: ${error instanceof Error ? error.message : String(error)}`,
         'error',
       )
     }

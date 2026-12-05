@@ -36,6 +36,19 @@ export interface OpenOutcome {
   error?: string
 }
 
+/** 预览同步摘要（`editor.pushScript` / `editor.ack` 身份握手结果）。 */
+export interface PreviewSyncSummary {
+  /** 本次活跃文档打开时的唯一身份（不是 `meta.id`）。 */
+  documentId: string
+  /** 推送时文档修订号（单调递增）。 */
+  revision: number
+  status: 'pending' | 'ready' | 'rejected' | 'unsupported' | 'offline'
+  /** 拒绝 / 失败原因。 */
+  reason?: string
+  /** 服务端回执携带的 issue 文本。 */
+  issues: readonly string[]
+}
+
 /** 外壳 / 面板可见的文档摘要（只读，不暴露 store 内部）。 */
 export interface DocumentSummary {
   /** `meta.id`；没有文档为 `null`。 */
@@ -255,8 +268,17 @@ export interface DocumentService {
    * 回放检查推送时用它；无文档返回空串。
    */
   serialize(): string
-  /** 立即推送当前脚本（`editor.pushScript`）；ack 只表示「已发出」。 */
+  /**
+   * 立即推送当前脚本（`editor.pushScript`）。
+   *
+   * 回执必须回显 `documentId` + `revision` 才算成功；缺字段时返回失败，
+   * 不把「已发出」当成已同步。
+   */
   pushPreview(): Promise<{ ok: boolean; reason?: string }>
+  /** 推送并等待待发修订落地（定位 / 播放前调用）；无待发修订时同步返回 `null`。 */
+  flushPreview?(): Promise<{ ok: boolean; reason?: string }> | null
+  /** 最近一次预览同步状态（面板显示 ready / 拒绝原因 / issues）。 */
+  previewSync?(): PreviewSyncSummary | null
   /** 让游戏把预览跳到指定时间。 */
   seekPreview(time: number): Promise<void>
   /** 预览通道是否连通（宿主 WS 连接状态）。 */

@@ -100,14 +100,45 @@ export interface ScriptValidateResult {
   issues: string[]
 }
 
+/** `editor.pushScript` 的同步模式：首次取代当前脚本；同文档修订保留游戏时间状态。 */
+export type PushScriptMode = 'replace' | 'update'
+
+/**
+ * `editor.pushScript` 请求。
+ *
+ * 身份字段固定随请求发送：`documentId` 是本次活跃文档打开时的唯一身份（不是 `meta.id`），
+ * `revision` 单调递增。服务端在 `editor.ack` 里回显这两个字段。
+ */
 export interface PushScriptRequest {
   script: string
+  documentId: string
+  revision: number
+  mode: PushScriptMode
 }
 
+/**
+ * `editor.ack` 回执（`op: 'pushScript'`）。
+ *
+ * `documentId` / `revision` 必须是请求身份的原样回显；缺字段说明该模组不支持此同步，
+ * 编辑器不得宣告成功。
+ */
+export interface EditorAckPayload {
+  op?: string
+  ok?: boolean
+  documentId?: string
+  revision?: number
+  reason?: string
+  issues?: string[]
+}
+
+/** `editor.pushScript` 回执解析结果（`ok` 只代表服务端接受，不代表已出帧）。 */
 export interface PushScriptResult {
-  /** 只表示「已发出」；解析是否成功以播放状态/帧为准。 */
   ok: boolean
   reason?: string
+  /** 服务端回显的身份；缺省 = 不支持身份同步。 */
+  documentId?: string
+  revision?: number
+  issues?: string[]
 }
 
 export interface SeekRequest {

@@ -8,15 +8,17 @@
  *
  * 协议缺口沿用 03 的编辑器侧兜底：
  * - `loadRaw` 用 `script.load` 后 `JSON.stringify(doc)`（服务端不回原文）；
- * - `editor.pushScript` 的 ack 只表示已发出，不确认解析成功。
+ * - `editor.pushScript` 必须回显 `documentId` + `revision`；缺字段视为模组不支持此同步，
+ *   由 `DocIo` 判为失败（这里只如实解析回执，不填补身份）。
  */
-import type { DocTransport } from '../../../core/doc/io.ts'
+import type { DocTransport, PushScriptResult, PushSyncRequest } from '../../../core/doc/io.ts'
 import type { JsonObject, JsonValue } from '../../../core/doc/types.ts'
 import type { ServerValidateResult, ValidationTransport } from '../../../core/doc/validate.ts'
 import type { PlaybackState, PreviewFrame, PreviewServicePort, PreviewStats } from '../../api/preview.ts'
 import { parsePreviewFrame } from '../../api/preview.ts'
 import { WebUiClient } from './WebUiClient.ts'
 import type { WebUiConnectionInfo } from './WebUiClient.ts'
+import type { EditorAckPayload, PushScriptRequest } from './protocol.ts'
 import { WEBUI_MESSAGE } from './protocol.ts'
 
 export interface WebUiTransportOptions {
@@ -26,12 +28,17 @@ export interface WebUiTransportOptions {
 }
 
 export class WebUiTransport implements DocTransport, ValidationTransport, PreviewServicePort {
+  /** `DocTransport.documentSync`：本通道按身份协议发送 `editor.pushScript`。 */
+  readonly documentSync = true
+
   private readonly client: WebUiClient
   private readonly clock: () => number
 
   private latestStats: PreviewStats | null = null
   private latestPlayback: PlaybackState = { time: 0, playing: false }
   private lastFrameTime: number | null = null
+  /** 服务端已确认（回显匹配）的身份：后续 seek / play / pause / stop 附带。 */
+  private confirmedIdentity: { documentId: string; revision: number } | null = null
 
   private readonly listeners = new Set<() => void>()
   private readonly frameListeners = new Set<(frame: PreviewFrame) => void>()
@@ -62,7 +69,11 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
         }
       }
     }))
-    this.unsubscribers.push(this.client.subscribe(() => this.emit()))
+    this.unsubscribers.push(this.client.subscribe(() => {
+      // 断线后旧身份不能继续附在播放命令上；重连重推会重新确认。
+      if (!this.client.connected()) this.confirmedIdentity = null
+      this.emit()
+    }))
   }
 
   // ── DocTransport ───────────────────────────────────────────
@@ -99,14 +110,41 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
     return { ok, issues }
   }
 
-  async pushScript(script: string): Promise<{ ok: boolean; reason?: string }> {
-    const result = await this.client.request<unknown>(WEBUI_MESSAGE.editorPushScript, { script })
+  async pushScript(script: string, sync?: PushSyncRequest): Promise<PushScriptResult> {
+    // 换文档时先丢掉旧身份：回执没回显时也不能把旧身份附到新文档的播放命令上。
+    if (sync !== undefined && sync.documentId !== this.confirmedIdentity?.documentId) {
+      this.confirmedIdentity = null
+    }
+    // 未声明身份的旧调用方只发 script；工作台实际通道始终走完整身份。
+    const payload: PushScriptRequest | { script: string } = sync === undefined
+      ? { script }
+      : { script, documentId: sync.documentId, revision: sync.revision, mode: sync.mode }
+    const result = await this.client.request<unknown>(WEBUI_MESSAGE.editorPushScript, payload)
     if (typeof result !== 'object' || result === null || Array.isArray(result)) {
       return { ok: false, reason: 'editor.pushScript 回执格式错误' }
     }
-    const ok = 'ok' in result && result.ok === true
-    if ('reason' in result && typeof result.reason === 'string') return { ok, reason: result.reason }
-    return { ok }
+    const ack = result as EditorAckPayload
+    const ok = ack.ok === true
+    const documentId = typeof ack.documentId === 'string' ? ack.documentId : undefined
+    const revision = typeof ack.revision === 'number' && Number.isFinite(ack.revision)
+      ? ack.revision
+      : undefined
+    const issues = Array.isArray(ack.issues)
+      ? ack.issues.filter((issue): issue is string => typeof issue === 'string')
+      : undefined
+    if (ok
+      && sync !== undefined
+      && documentId === sync.documentId
+      && revision === sync.revision) {
+      this.confirmedIdentity = { documentId, revision }
+    }
+    return {
+      ok,
+      ...(typeof ack.reason === 'string' ? { reason: ack.reason } : {}),
+      ...(documentId === undefined ? {} : { documentId }),
+      ...(revision === undefined ? {} : { revision }),
+      ...(issues === undefined ? {} : { issues }),
+    }
   }
 
   async newScript(): Promise<{ path: string; doc: JsonValue }> {
@@ -122,7 +160,10 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
    * 失败 ACK（`ok:false`）走正常回执通道，必须在这里上抛，不能当成功。
    */
   async seek(time: number): Promise<void> {
-    const result = await this.client.request<unknown>(WEBUI_MESSAGE.editorSeek, { time })
+    const result = await this.client.request<unknown>(WEBUI_MESSAGE.editorSeek, {
+      time,
+      ...this.identityFields(),
+    })
     if (typeof result !== 'object' || result === null || Array.isArray(result)) {
       throw new Error('editor.seek 回执格式错误')
     }
@@ -154,20 +195,27 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
     this.client.send(WEBUI_MESSAGE.editorPlay, {
       ...(start === undefined ? {} : { start }),
       ...(end === undefined ? {} : { end }),
+      ...this.identityFields(),
     })
   }
 
   /** 可等待的播放请求：用于打开 / 新建后自动播放，失败必须上抛。 */
   async playNow(): Promise<void> {
-    await this.client.request<unknown>(WEBUI_MESSAGE.editorPlay, {})
+    await this.client.request<unknown>(WEBUI_MESSAGE.editorPlay, {
+      ...this.identityFields(),
+    })
   }
 
   pause(): void {
-    this.client.send(WEBUI_MESSAGE.editorPause, {})
+    this.client.send(WEBUI_MESSAGE.editorPause, {
+      ...this.identityFields(),
+    })
   }
 
   stop(): void {
-    this.client.send(WEBUI_MESSAGE.editorStop, {})
+    this.client.send(WEBUI_MESSAGE.editorStop, {
+      ...this.identityFields(),
+    })
   }
 
   /** `script.load` 失败即视为不存在（服务端没有单独的存在性接口）。 */
@@ -247,6 +295,15 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
         console.error('[webui] 预览订阅者抛错', error)
       }
     }
+  }
+
+  /** 已确认身份（未确认时返回空对象，播放命令保持旧形状）。 */
+  private identityFields(): { documentId?: string; revision?: number } {
+    const identity = this.confirmedIdentity
+    if (identity === null) {
+      return {}
+    }
+    return { documentId: identity.documentId, revision: identity.revision }
   }
 }
 

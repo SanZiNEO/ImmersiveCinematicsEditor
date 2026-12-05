@@ -9,14 +9,16 @@
  * 这样「编辑器是固定格式脚本生成器」成立：文件的读写不需要游戏参与，
  * 只有「把脚本推给游戏播放」「看游戏产生的画面」才需要模组。
  */
-import type { DocTransport } from '../../core/doc/io.ts'
+import type { DocTransport, PushScriptResult, PushSyncRequest } from '../../core/doc/io.ts'
 import type { JsonObject, JsonValue } from '../../core/doc/types.ts'
 import type { ServerValidateResult, ValidationTransport } from '../../core/doc/validate.ts'
 import type { FileDialogPort, WorkspacePort } from '../api/host.ts'
 
 /** 预览/播放侧能力（游戏通道）；缺省时按「游戏未运行」处理。 */
 export interface WorkspacePreviewBridge {
-  pushScript(script: string): Promise<{ ok: boolean; reason?: string }>
+  pushScript(script: string, sync?: PushSyncRequest): Promise<PushScriptResult>
+  /** 预览桥支持 `documentId` + `revision` 身份握手（回执必须回显身份）。 */
+  documentSync?: boolean
   seek(time: number): Promise<void>
   play?(): Promise<void>
   validate(doc: JsonObject): Promise<ServerValidateResult>
@@ -56,6 +58,11 @@ export class WorkspaceDocTransport implements DocTransport, ValidationTransport 
   /** 文件侧始终可用；预览侧取决于游戏是否运行。 */
   connected(): boolean {
     return true
+  }
+
+  /** 身份同步能力由预览桥决定：没有预览桥时没有可握手的通道。 */
+  get documentSync(): boolean {
+    return this.preview?.documentSync === true
   }
 
   /** 预览通道是否可用（供状态区显示，不影响文件读写）。 */
@@ -135,11 +142,11 @@ export class WorkspaceDocTransport implements DocTransport, ValidationTransport 
     return this.preview.validate(doc)
   }
 
-  async pushScript(script: string): Promise<{ ok: boolean; reason?: string }> {
+  async pushScript(script: string, sync?: PushSyncRequest): Promise<PushScriptResult> {
     if (this.preview === null) {
       return { ok: false, reason: NO_PREVIEW }
     }
-    return this.preview.pushScript(script)
+    return this.preview.pushScript(script, sync)
   }
 
   async seek(time: number): Promise<void> {

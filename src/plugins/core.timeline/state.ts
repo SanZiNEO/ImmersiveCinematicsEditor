@@ -1811,8 +1811,7 @@ export class TimelineController {
     const gate = (target === null ? null : this.seekFlow.recover(target))
       ?? this.seekFlow.whenSettled()
     if (gate === null) {
-      this.startPlay(preview, target)
-      return true
+      return this.startWhenSynced(preview, target)
     }
     // 最终定位 ACK 之后再继续，从最终位置开始；失败 / 被新意图取代则不播放。
     const token = ++this.playGateToken
@@ -1823,6 +1822,38 @@ export class TimelineController {
       }
       this.playQueued = false
       if (!delivered || this.disposed) {
+        return
+      }
+      if (!this.canPlay.value) {
+        this.notify(this.transportReason.value ?? '未连接播放端', 'warning')
+        return
+      }
+      this.startWhenSynced(preview, target)
+    })
+    return true
+  }
+
+  /**
+   * 先推送待发修订再播放。
+   *
+   * 没有待发修订时同步启动（保持原有播放语义）；有待发修订时等推送完成再播，
+   * 避免游戏播放旧脚本。推送失败 / 被新意图取代则不播放。
+   */
+  private startWhenSynced(preview: PreviewServicePort, target: number | null): boolean {
+    const flush = this.documents.flushPreview?.()
+    if (flush === null || flush === undefined) {
+      this.startPlay(preview, target)
+      return true
+    }
+    const token = ++this.playGateToken
+    this.playQueued = true
+    void flush.then((result) => {
+      if (token !== this.playGateToken || this.disposed) {
+        return
+      }
+      this.playQueued = false
+      if (!result.ok) {
+        this.notify(`推送当前修订失败：${result.reason ?? '未知原因'}`, 'warning')
         return
       }
       if (!this.canPlay.value) {

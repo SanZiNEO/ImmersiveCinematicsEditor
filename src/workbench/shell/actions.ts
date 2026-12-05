@@ -7,7 +7,6 @@
 import type { I18nApi, StatusApi } from '../api/context.ts'
 import type { DocumentService } from '../api/documents.ts'
 import type { FileDialogPort, HostPort } from '../api/host.ts'
-import { setPendingNewTemplate } from '../../core/doc/io.ts'
 import type { JsonValue } from '../../core/doc/types.ts'
 import type { PageRouter } from '../api/registries.ts'
 import type { PreferencesApi, RecentProject } from '../api/preferences.ts'
@@ -50,36 +49,24 @@ export class ShellActions {
   private settingsHandler: ((sectionId?: string) => void) | null = null
   private onboardingHandler: (() => void) | null = null
   private preferencesJsonHandler: (() => void) | null = null
+  /** 显式模板入口保留的处理器；普通新建不再消费它。 */
   private newTemplateHandler: (() => Promise<JsonValue> | JsonValue) | null = null
-  private newTemplateConsumed = false
 
   constructor(deps: ShellActionsDeps) {
     this.deps = deps
   }
 
-  /** 新建文档并进入文档页。 */
+  /**
+   * 新建文档并进入文档页。
+   *
+   * 普通新建只用 02 目录骨架；示例 / 模板由显式模板面板（`core.templates`）自己生成并提交，
+   * 不再由这里隐式注入首次新建模板。
+   */
   async newDocument(): Promise<void> {
-    let template: JsonValue | null = null
-    if (!this.newTemplateConsumed && this.newTemplateHandler !== null) {
-      try {
-        template = await this.newTemplateHandler()
-      } catch (error) {
-        this.deps.status.notify(
-          `${this.deps.i18n.t('project.newFailed')}: ${error instanceof Error ? error.message : String(error)}`,
-          'error',
-        )
-        return
-      }
-    }
-    setPendingNewTemplate(template)
     const result = await this.deps.documents.newDoc()
-    setPendingNewTemplate(null)
     if (!result.ok) {
       this.deps.status.notify(result.error ?? this.deps.i18n.t('project.newFailed'), 'error')
       return
-    }
-    if (template !== null) {
-      this.newTemplateConsumed = true
     }
     this.deps.router.navigate('document', { docId: this.deps.documents.summary().docId ?? '' })
   }

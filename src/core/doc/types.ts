@@ -158,8 +158,31 @@ export interface DerivedState {
   catalogIssues: DocIssue[]
   /** 预览推送状态。 */
   previewStale: boolean
+  /**
+   * 预览同步状态（`editor.pushScript` 身份握手）。
+   *
+   * 只有服务端回显本次 `documentId` + `revision` 的回执才算 `ready`；
+   * 缺字段表示模组不支持该同步，前端不得宣告成功。
+   */
+  previewSync: PreviewSyncState | null
   /** 资源存在性检查状态；未提供资源根 / 解析器时为未检查（不判定缺失）。 */
   resourceCheck: ResourceCheckState
+}
+
+/** 预览同步状态码（只由 `editor.ack` 结果驱动）。 */
+export type PreviewSyncStatus = 'pending' | 'ready' | 'rejected' | 'unsupported' | 'offline'
+
+/** 一次预览同步的身份与结果。 */
+export interface PreviewSyncState {
+  /** 本次活跃文档打开时的唯一身份（不是 `meta.id`）。 */
+  documentId: string
+  /** 推送时文档修订号（单调递增）。 */
+  revision: number
+  status: PreviewSyncStatus
+  /** 拒绝 / 失败原因（可选）。 */
+  reason?: string
+  /** 服务端回执里的 issue 文本。 */
+  issues: string[]
 }
 
 /** 资源存在性检查的派生状态（不含 issue 本体，issue 进 `localIssues`）。 */
@@ -214,6 +237,7 @@ export function createDerivedState(): DerivedState {
     catalogHash: null,
     catalogIssues: [],
     previewStale: false,
+    previewSync: null,
     resourceCheck: { checked: false, skippedReason: '未提供资源根，资源存在性未检查（不判定缺失）。' },
   }
 }

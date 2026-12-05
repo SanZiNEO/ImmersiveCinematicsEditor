@@ -14,9 +14,10 @@
 import { computed, inject, markRaw, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 
 import { TIMELINE_PREVIEW_TRANSPORT } from '../../plugins/core.timeline/previewTransport.ts'
+import type { PreviewSyncSummary } from '../api/documents.ts'
 import type { PreviewFrame } from '../api/preview.ts'
 import { PREVIEW_TYPE_RGBA } from '../api/preview.ts'
-import { PREVIEW_SERVICE } from '../api/tokens.ts'
+import { DOCUMENT_SERVICE, PREVIEW_SERVICE } from '../api/tokens.ts'
 import { PREVIEW_RENDER_STATUS_KEY, useDocumentSummary, useI18n, useServices, type PreviewRenderStatus } from './useWorkbench.ts'
 
 const services = useServices()
@@ -26,9 +27,22 @@ const renderStatus = inject(PREVIEW_RENDER_STATUS_KEY)
 // 传输底栏：唯一播放头 / transport 由时间轴插件提供，这里只按可选服务取组件，
 // 不 import 时间轴控制器，也不另建第二份播放状态。
 const summary = useDocumentSummary()
+const documents = services.get(DOCUMENT_SERVICE)
 const transport = services.get(TIMELINE_PREVIEW_TRANSPORT)
 const transportComponent = transport === undefined ? null : markRaw(transport.component)
 const documentOpen = computed(() => summary.value.docId !== null)
+
+/**
+ * 预览同步状态（`editor.pushScript` ↔ `editor.ack` 身份握手）。
+ *
+ * 由文档服务定期取快照：失败 / 拒绝原因与 issues 直接显示在画面上方，
+ * 解码与显示循环不受影响，画面继续出帧。
+ */
+const syncInfo = ref<PreviewSyncSummary | null>(null)
+
+function refreshSyncInfo(): void {
+  syncInfo.value = documents?.previewSync?.() ?? null
+}
 
 /** 等待首帧显示时检查超时。 */
 const STATUS_REFRESH_MS = 125
@@ -337,6 +351,55 @@ const currentRenderStatus = computed<PreviewRenderStatus | null>(() => {
   return { text: i18n.t(key), severity: 'normal' }
 })
 
+const syncView = computed<{
+  label: string
+  reason: string | null
+  issues: readonly string[]
+  severity: 'normal' | 'warning' | 'error'
+} | null>(() => {
+  const info = syncInfo.value
+  if (info === null) return null
+  const zh = i18n.locale() === 'zh_cn'
+  const revision = `#${info.revision}`
+  switch (info.status) {
+    case 'pending':
+      return {
+        label: zh ? `正在推送修订 ${revision}…` : `Pushing revision ${revision}…`,
+        reason: info.reason ?? null,
+        issues: info.issues,
+        severity: 'normal',
+      }
+    case 'ready':
+      return {
+        label: zh ? `预览已同步（修订 ${revision}）` : `Preview synced (revision ${revision})`,
+        reason: null,
+        issues: info.issues,
+        severity: 'normal',
+      }
+    case 'rejected':
+      return {
+        label: zh ? `模组拒绝修订 ${revision}` : `Mod rejected revision ${revision}`,
+        reason: info.reason ?? null,
+        issues: info.issues,
+        severity: 'error',
+      }
+    case 'unsupported':
+      return {
+        label: zh ? '模组不支持此同步' : 'Mod does not support document sync',
+        reason: info.reason ?? null,
+        issues: info.issues,
+        severity: 'warning',
+      }
+    case 'offline':
+      return {
+        label: zh ? '预览未连接游戏' : 'Preview not connected to the game',
+        reason: info.reason ?? null,
+        issues: info.issues,
+        severity: 'warning',
+      }
+  }
+})
+
 if (renderStatus !== undefined) {
   watch(currentRenderStatus, (value) => { renderStatus.value = value })
 }
@@ -370,7 +433,11 @@ onMounted(() => {
     if (!next) resetSession()
   })
   connected.value = current.connected()
-  statusTimer = setInterval(checkFirstFrameTimeout, STATUS_REFRESH_MS)
+  refreshSyncInfo()
+  statusTimer = setInterval(() => {
+    checkFirstFrameTimeout()
+    refreshSyncInfo()
+  }, STATUS_REFRESH_MS)
   rafId = requestAnimationFrame(renderLoop)
 })
 
@@ -396,6 +463,19 @@ onBeforeUnmount(() => {
   <section class="preview-panel">
     <div class="preview-surface">
       <canvas ref="canvas" class="preview-canvas" />
+      <div
+        v-if="documentOpen && syncView !== null"
+        class="preview-sync"
+        :class="`preview-sync--${syncView.severity}`"
+        role="status"
+        aria-live="polite"
+      >
+        <p class="preview-sync__label">{{ syncView.label }}</p>
+        <p v-if="syncView.reason !== null" class="preview-sync__reason">{{ syncView.reason }}</p>
+        <ul v-if="syncView.issues.length > 0" class="preview-sync__issues">
+          <li v-for="(issue, index) in syncView.issues" :key="`${index}-${issue}`">{{ issue }}</li>
+        </ul>
+      </div>
     </div>
     <div v-if="transportComponent !== null && documentOpen" class="preview-panel__transport">
       <component :is="transportComponent" />
@@ -416,6 +496,26 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 .preview-canvas { max-width: 100%; max-height: 100%; object-fit: contain; }
+/* 同步状态浮层：只读状态，不吃指针事件，画面仍持续解码上屏。 */
+.preview-sync {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  max-width: min(70%, 520px);
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-panel) 88%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  pointer-events: none;
+}
+.preview-sync--warning { border-color: var(--warning, #c98a12); }
+.preview-sync--error { border-color: var(--danger, #c0392b); color: var(--danger, #c0392b); }
+.preview-sync__label { margin: 0; font-weight: 600; }
+.preview-sync__reason { margin: 2px 0 0; opacity: 0.85; word-break: break-word; }
+.preview-sync__issues { margin: 2px 0 0; padding-left: 16px; opacity: 0.85; }
 /* 整栏底栏：画布区在上并让出高度；底栏自身不缩，内部左/中与窄宽由时间轴组件负责。 */
 .preview-panel__transport {
   flex: 0 0 auto;

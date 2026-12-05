@@ -1,3 +1,4 @@
+/// <reference lib="es2024.promise" />
 /**
  * 打开 / 新建 / 保存 / 推送流水线（03-07）。
  *
@@ -10,8 +11,9 @@
  *
  * 协议缺口（记录在执行报告，不在编辑器侧假装解决）：
  * - `script.save` 没有服务端指纹 / mtime 检查，冲突检测由本模块在保存前用 `script.load` 对比内容 hash；
- * - `editor.pushScript` 的 ack 只表示「已发出」，`PreviewChannel` 会吞掉解析失败；
- *   预览是否真的更新以 `playback.state` / 预览帧为准（`markPreviewPushed` 可由外部在收到状态时调用）。
+ * - `editor.pushScript` 带上 `{documentId, revision, mode}`，服务端在 `editor.ack` 里回显
+ *   `documentId` + `revision`；只有回显匹配才算 `ready`。回执缺字段说明模组不支持该同步，
+ *   前端不宣告成功（`previewSync.status = 'unsupported'`）。
  * - 打开 / 新建后从 0 秒自动播放：push 失败只影响预览（文档仍可编辑 / 保存，
  *   并标记「预览过期」），不把旧预览当成新文档；推送成功后 seek 失败或 play
  *   失败仍如实返回错误。
@@ -24,8 +26,33 @@ import { cloneJson } from './json.ts'
 import { parseDoc } from './parse.ts'
 import { serializeDoc, serializeForPreview } from './serialize.ts'
 import type { DocStore } from './store.ts'
-import type { DocIssue, JsonObject, JsonValue } from './types.ts'
+import type { DocIssue, JsonObject, JsonValue, PreviewSyncStatus } from './types.ts'
 
+
+/** `editor.pushScript` 身份：每次活跃文档打开时生成，重连 / 编辑沿用同一身份。 */
+export interface PushSyncRequest {
+  /** 本次活跃文档打开时的唯一身份（不是 `meta.id`）。 */
+  documentId: string
+  /** 推送时的文档修订号；同一文档单调递增。 */
+  revision: number
+  /** 首次推送 = 取代当前脚本；同一文档的后续修订 = 保留游戏时间状态。 */
+  mode: 'replace' | 'update'
+}
+
+/** `editor.pushScript` 回执。 */
+export interface PushScriptResult {
+  ok: boolean
+  reason?: string
+  /**
+   * 服务端回显的身份；缺省 = 服务端不认识身份同步。
+   *
+   * 支持的通道必须原样回显请求里的 `documentId` + `revision`。
+   */
+  documentId?: string
+  revision?: number
+  /** 服务端解析 / 校验问题（仅回执携带时存在）。 */
+  issues?: string[]
+}
 
 /** 传输层能力（与主模组 `script.*` / `editor.*` 消息一一对应）。 */
 export interface DocTransport {
@@ -34,7 +61,18 @@ export interface DocTransport {
   loadRaw?(path: string): Promise<string>
   save(path: string, doc: JsonObject): Promise<{ path: string }>
   validate(doc: JsonObject): Promise<{ ok: boolean; issues: string[] }>
-  pushScript(script: string): Promise<{ ok: boolean; reason?: string }>
+  /**
+   * 推送脚本。
+   *
+   * `sync` 只在 `documentSync === true` 时传入（通道声明支持身份握手，回执必须回显身份）。
+   */
+  pushScript(script: string, sync?: PushSyncRequest): Promise<PushScriptResult>
+  /**
+   * 通道是否支持 `documentId` + `revision` 身份握手。
+   *
+   * 声明后回执缺字段视为「模组不支持此同步」，前端不宣告成功。
+   */
+  readonly documentSync?: boolean
   newScript(): Promise<{ path: string; doc: JsonValue }>
   /** 可选：开发期示例模板；存在时首次新建优先使用它。 */
   newTemplate?(): Promise<JsonValue>
@@ -88,6 +126,21 @@ function takePendingNewTemplate(): JsonValue | null {
   return template
 }
 
+let documentIdSequence = 0
+
+/**
+ * 每次活跃文档打开时生成唯一身份。
+ *
+ * 不使用 `meta.id`：同一脚本重复打开、不同脚本共用 id 都不能混淆预览回执。
+ */
+function nextDocumentId(): string {
+  documentIdSequence += 1
+  const random = typeof globalThis.crypto?.randomUUID === 'function'
+    ? globalThis.crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  return `doc-${random}-${documentIdSequence}`
+}
+
 /** 保存结果。 */
 export interface SaveResult {
   ok: boolean
@@ -101,6 +154,17 @@ export interface SaveResult {
 export interface PushResult {
   ok: boolean
   reason?: string
+  /** 本次推送对应的文档身份 / 修订（无文档时为缺省）。 */
+  documentId?: string
+  revision?: number
+  /** 服务端回执携带的 issue 文本。 */
+  issues?: string[]
+}
+
+/** 推送选项：`force` 重连重推；`mode` 覆盖缺省的 replace / update 判定。 */
+export interface PushOptions {
+  force?: boolean
+  mode?: PushSyncRequest['mode']
 }
 
 /** 新建骨架：`meta` 默认值来自 02 目录；7 条内置轨道各带空 `clips`；CAMERA 一条引导片段。 */
@@ -186,6 +250,18 @@ export class DocIo {
   private fingerprint: string | null = null
   private pushTimer: ReturnType<typeof setTimeout> | undefined = undefined
   private unsubscribe: (() => void) | null = null
+  /** 当前活跃文档身份（每次 open / newDocument 生成）。 */
+  private documentId: string | null = null
+  /** 最近一次服务端确认的身份；未确认 / 已切换时为 `null`。 */
+  private pushedIdentity: { documentId: string; revision: number } | null = null
+  /** 会话代际：切换文档后旧推送回执不得再写状态 / seek / play。 */
+  private pushGeneration = 0
+  /** 单飞队列：同一时刻只有一个 `editor.pushScript` 在途，其余等最新修订。 */
+  private pushing = false
+  private readonly pushQueue: Array<{
+    resolve: (result: PushResult) => void
+    options: PushOptions
+  }> = []
 
   constructor(options: DocIoOptions) {
     this.transport = options.transport
@@ -216,6 +292,11 @@ export class DocIo {
     return this.binding
   }
 
+  /** 当前活跃文档身份（未打开为 `null`）。 */
+  currentDocumentId(): string | null {
+    return this.documentId
+  }
+
   /** 打开：load → parseDoc → 绑定 → 指纹 → 推送 → seek(0) → play。 */
   async open(path: string): Promise<OpenResult> {
     let loaded: { path: string; doc: JsonValue }
@@ -234,6 +315,7 @@ export class DocIo {
     }
 
     this.store.open(parsed.doc, loaded.path)
+    this.startSession()
     this.binding = bindDocument(parsed.doc, this.catalog, this.catalogHash(), this.store.registry)
     this.store.setCatalogHash(this.binding.catalogHash)
     this.store.setCatalogIssues([])
@@ -288,6 +370,7 @@ export class DocIo {
     }
 
     this.store.open(parsed.doc, created.path)
+    this.startSession()
     this.binding = bindDocument(parsed.doc, this.catalog, this.catalogHash(), this.store.registry)
     this.store.setCatalogHash(this.binding.catalogHash)
     this.store.markDirty()
@@ -409,25 +492,50 @@ export class DocIo {
     }, this.debounceMs)
   }
 
-  /** 推送预览：`serializeForPreview`（静音 AUDIO 轨裁剪），失败标「预览过期」。 */
-  async push(): Promise<PushResult> {
+  /**
+   * 推送预览：`serializeForPreview`（静音 AUDIO 轨裁剪），失败标「预览过期」。
+   *
+   * 单飞队列：同一时刻只有一个请求在途；排队期间的新修订合并成一次「只推最新」。
+   * 切换文档后旧回执被丢弃，不再写状态。
+   */
+  async push(options: PushOptions = {}): Promise<PushResult> {
     const doc = this.store.doc
-    if (doc === null) {
+    if (doc === null || this.documentId === null) {
       return { ok: false, reason: 'no-doc' }
     }
-    const payload = serializeForPreview(doc, (_track, index) => this.store.isAudioMuted(index))
-    try {
-      const result = await this.transport.pushScript(JSON.stringify(payload))
-      if (!result.ok) {
-        this.store.markPreviewStale()
-        return { ok: false, reason: result.reason ?? 'push-failed' }
-      }
-      this.store.markPreviewPushed(this.now())
-      return { ok: true }
-    } catch (error) {
-      this.store.markPreviewStale()
-      return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+    const { promise, resolve } = Promise.withResolvers<PushResult>()
+    this.pushQueue.push({ resolve, options })
+    void this.runPushLoop()
+    return promise
+  }
+
+  /** 是否有待推修订（防抖未触发 / 在途 / 已排队 / 与最近确认修订不同）。 */
+  hasPendingPush(): boolean {
+    if (this.store.doc === null || this.documentId === null) {
+      return false
     }
+    if (this.pushTimer !== undefined || this.pushing || this.pushQueue.length > 0) {
+      return true
+    }
+    return this.pushedIdentity === null
+      || this.pushedIdentity.documentId !== this.documentId
+      || this.pushedIdentity.revision !== this.store.revision
+  }
+
+  /** 先停掉防抖，再推送当前最新修订（定位 / 播放前调用）。 */
+  async flushPendingPush(): Promise<PushResult> {
+    clearTimeout(this.pushTimer)
+    this.pushTimer = undefined
+    if (!this.hasPendingPush()) {
+      return {
+        ok: true,
+        ...(this.pushedIdentity === null ? {} : {
+          documentId: this.pushedIdentity.documentId,
+          revision: this.pushedIdentity.revision,
+        }),
+      }
+    }
+    return this.push()
   }
 
   /** 当前是否有活动文档（连接重放判定用）。 */
@@ -441,6 +549,34 @@ export class DocIo {
     await this.transport.play?.()
   }
 
+  /** 定位预览到指定时刻（秒）；失败上抛。 */
+  async seekTo(time: number): Promise<void> {
+    await this.transport.seek(Math.max(0, time))
+  }
+
+  /** 开始播放当前已推送文档。 */
+  async play(): Promise<void> {
+    await this.transport.play?.()
+  }
+
+  /**
+   * 关闭当前会话：取消排队推送，旧回执不再生效。
+   *
+   * 由文档服务在 `close()` 时调用；`open` / `newDocument` 内部会自动切换会话。
+   */
+  closeSession(): void {
+    this.pushGeneration += 1
+    clearTimeout(this.pushTimer)
+    this.pushTimer = undefined
+    this.documentId = null
+    this.pushedIdentity = null
+    this.store.derived.previewSync = null
+    const queued = this.pushQueue.splice(0)
+    for (const entry of queued) {
+      entry.resolve({ ok: false, reason: '文档已关闭，待发推送已取消' })
+    }
+  }
+
   /**
    * 打开 / 新建后的预览启动：推送 → seek(0) → play。
    *
@@ -452,9 +588,15 @@ export class DocIo {
     | { ok: false; unavailable: true; reason: string }
     | { ok: false; unavailable: false; error: string }
   > {
+    const generation = this.pushGeneration
+    const documentId = this.documentId
     const pushed = await this.push()
     if (!pushed.ok) {
       return { ok: false, unavailable: true, reason: pushed.reason ?? 'unknown' }
+    }
+    // 推送在途期间切换了文档：旧回执到此为止，绝不再 seek / play。
+    if (!this.isLive(generation, documentId)) {
+      return { ok: false, unavailable: true, reason: '文档已切换，旧预览启动已取消' }
     }
     try {
       await this.transport.seek(0)
@@ -464,6 +606,9 @@ export class DocIo {
         unavailable: false,
         error: `定位到 0 秒失败，未开始播放: ${error instanceof Error ? error.message : String(error)}`,
       }
+    }
+    if (!this.isLive(generation, documentId)) {
+      return { ok: false, unavailable: true, reason: '文档已切换，旧预览启动已取消' }
     }
     try {
       await this.transport.play?.()
@@ -479,10 +624,163 @@ export class DocIo {
 
   /** 释放订阅与定时器。 */
   dispose(): void {
+    this.closeSession()
     clearTimeout(this.pushTimer)
     this.pushTimer = undefined
     this.unsubscribe?.()
     this.unsubscribe = null
+  }
+
+  /** 新会话：换代、清队列、丢弃旧身份。 */
+  private startSession(): void {
+    this.pushGeneration += 1
+    clearTimeout(this.pushTimer)
+    this.pushTimer = undefined
+    this.documentId = nextDocumentId()
+    this.pushedIdentity = null
+    this.store.derived.previewSync = null
+    const queued = this.pushQueue.splice(0)
+    for (const entry of queued) {
+      entry.resolve({ ok: false, reason: '文档已切换，待发推送已取消' })
+    }
+  }
+
+  private isLive(generation: number, documentId: string | null): boolean {
+    return generation === this.pushGeneration
+      && documentId !== null
+      && documentId === this.documentId
+      && this.store.doc !== null
+  }
+
+  /** 单飞循环：每次处理队列里的一批等待者，只发最新修订。 */
+  private async runPushLoop(): Promise<void> {
+    if (this.pushing) {
+      return
+    }
+    this.pushing = true
+    try {
+      while (this.pushQueue.length > 0) {
+        const batch = this.pushQueue.splice(0)
+        const options: PushOptions = {}
+        for (const entry of batch) {
+          if (entry.options.force === true) {
+            options.force = true
+          }
+          if (entry.options.mode !== undefined) {
+            options.mode = entry.options.mode
+          }
+        }
+        let result: PushResult
+        try {
+          result = await this.pushLatest(options)
+        } catch (error) {
+          result = { ok: false, reason: error instanceof Error ? error.message : String(error) }
+        }
+        for (const entry of batch) {
+          entry.resolve(result)
+        }
+      }
+    } finally {
+      this.pushing = false
+    }
+  }
+
+  private async pushLatest(options: PushOptions): Promise<PushResult> {
+    const doc = this.store.doc
+    const documentId = this.documentId
+    if (doc === null || documentId === null) {
+      return { ok: false, reason: 'no-doc' }
+    }
+    const revision = this.store.revision
+    const sameDocument = this.pushedIdentity?.documentId === documentId
+    const mode: PushSyncRequest['mode'] = options.mode
+      ?? (sameDocument ? 'update' : 'replace')
+    if (options.force !== true
+      && mode === 'update'
+      && sameDocument
+      && this.pushedIdentity?.revision === revision) {
+      return { ok: true, documentId, revision }
+    }
+
+    const generation = this.pushGeneration
+    const payload = serializeForPreview(doc, (_track, index) => this.store.isAudioMuted(index))
+    const sync: PushSyncRequest | undefined = this.transport.documentSync === true
+      ? { documentId, revision, mode }
+      : undefined
+    this.recordSync(documentId, revision, 'pending')
+
+    let result: PushScriptResult
+    try {
+      result = await this.transport.pushScript(JSON.stringify(payload), sync)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      if (this.isLive(generation, documentId)) {
+        this.store.markPreviewStale()
+        this.recordSync(documentId, revision, 'offline', reason)
+      }
+      return { ok: false, reason, documentId, revision }
+    }
+
+    if (!this.isLive(generation, documentId)) {
+      return { ok: false, reason: '文档已切换，旧推送回执已忽略', documentId, revision }
+    }
+
+    if (sync !== undefined) {
+      const echoedId = result.documentId
+      const echoedRevision = result.revision
+      if (typeof echoedId !== 'string' || typeof echoedRevision !== 'number') {
+        const reason = '模组不支持此同步：editor.ack 未回显 documentId / revision'
+        this.store.markPreviewStale()
+        this.recordSync(documentId, revision, 'unsupported', reason, result.issues)
+        return { ok: false, reason, documentId, revision, ...(result.issues === undefined ? {} : { issues: result.issues }) }
+      }
+      if (echoedId !== documentId || echoedRevision !== revision) {
+        const reason = `回执身份不匹配：期望 ${documentId}@${revision}，收到 ${echoedId}@${echoedRevision}`
+        this.store.markPreviewStale()
+        this.recordSync(documentId, revision, 'rejected', reason, result.issues)
+        return { ok: false, reason, documentId, revision, ...(result.issues === undefined ? {} : { issues: result.issues }) }
+      }
+    }
+
+    if (!result.ok) {
+      this.store.markPreviewStale()
+      const reason = result.reason ?? 'push-failed'
+      this.recordSync(documentId, revision, 'rejected', reason, result.issues)
+      return {
+        ok: false,
+        reason,
+        documentId,
+        revision,
+        ...(result.issues === undefined ? {} : { issues: result.issues }),
+      }
+    }
+
+    this.pushedIdentity = { documentId, revision }
+    this.store.markPreviewPushed(this.now())
+    this.recordSync(documentId, revision, 'ready', undefined, result.issues)
+    return {
+      ok: true,
+      documentId,
+      revision,
+      ...(result.issues === undefined ? {} : { issues: result.issues }),
+    }
+  }
+
+  /** 记录预览同步状态（面板据此显示 ready / 拒绝原因 / issues）。 */
+  private recordSync(
+    documentId: string,
+    revision: number,
+    status: PreviewSyncStatus,
+    reason?: string,
+    issues?: readonly string[],
+  ): void {
+    this.store.derived.previewSync = {
+      documentId,
+      revision,
+      status,
+      ...(reason === undefined ? {} : { reason }),
+      issues: issues === undefined ? [] : [...issues],
+    }
   }
 
   private catalogHash(): string {

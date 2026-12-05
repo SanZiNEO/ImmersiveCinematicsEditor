@@ -230,6 +230,7 @@ export class DocStore {
     this.derived.serverIssuesStale = false
     this.derived.catalogIssues = []
     this.derived.previewStale = false
+    this.derived.previewSync = null
     this.derived.resourceCheck = { checked: false, skippedReason: '未提供资源根，资源存在性未检查（不判定缺失）。' }
     this.undoStack = []
     this.redoStack = []
