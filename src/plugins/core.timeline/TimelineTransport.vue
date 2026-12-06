@@ -11,8 +11,7 @@ import { formatSeconds } from './model.ts'
 import { useTimelineController } from './state.ts'
 
 const controller = useTimelineController(usePanelContext())
-const session = controller.session
-const playhead = computed(() => session.value.playhead)
+const playhead = controller.displayPlayhead
 const canTransport = controller.canPlay
 const transportReason = controller.transportReason
 const playing = controller.playing

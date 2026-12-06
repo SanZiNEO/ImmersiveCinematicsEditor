@@ -14,12 +14,12 @@
 import type { DocTransport, PushScriptResult, PushSyncRequest } from '../../../core/doc/io.ts'
 import type { JsonObject, JsonValue } from '../../../core/doc/types.ts'
 import type { ServerValidateResult, ValidationTransport } from '../../../core/doc/validate.ts'
-import type { PlaybackState, PreviewFrame, PreviewServicePort, PreviewStats } from '../../api/preview.ts'
+import type { EditorPreviewClockPort, PlaybackState, PreviewFrame, PreviewServicePort, PreviewStats } from '../../api/preview.ts'
 import { parsePreviewFrame } from '../../api/preview.ts'
 import { WebUiClient } from './WebUiClient.ts'
 import type { WebUiConnectionInfo } from './WebUiClient.ts'
 import type { EditorAckPayload, PushScriptRequest } from './protocol.ts'
-import { WEBUI_MESSAGE } from './protocol.ts'
+import { WEBUI_EDITOR_CLOCK_CAPABILITY, WEBUI_MESSAGE } from './protocol.ts'
 
 export interface WebUiTransportOptions {
   client: WebUiClient
@@ -39,6 +39,8 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
   private lastFrameTime: number | null = null
   /** 服务端已确认（回显匹配）的身份：后续 seek / play / pause / stop 附带。 */
   private confirmedIdentity: { documentId: string; revision: number } | null = null
+  private supportsEditorClock = false
+  private clockDocumentId: string | null = null
 
   private readonly listeners = new Set<() => void>()
   private readonly frameListeners = new Set<(frame: PreviewFrame) => void>()
@@ -48,6 +50,12 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
     this.client = options.client
     this.clock = options.now ?? (() => Date.now())
 
+    this.unsubscribers.push(this.client.on(WEBUI_MESSAGE.helloAck, (data) => {
+      this.supportsEditorClock = typeof data === 'object' && data !== null
+        && 'capabilities' in data && Array.isArray(data.capabilities)
+        && data.capabilities.includes(WEBUI_EDITOR_CLOCK_CAPABILITY)
+      this.emit()
+    }))
     this.unsubscribers.push(this.client.on(WEBUI_MESSAGE.previewStats, (data) => {
       this.latestStats = normalizeStats(data)
       this.emit()
@@ -71,7 +79,11 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
     }))
     this.unsubscribers.push(this.client.subscribe(() => {
       // 断线后旧身份不能继续附在播放命令上；重连重推会重新确认。
-      if (!this.client.connected()) this.confirmedIdentity = null
+      if (!this.client.connected()) {
+        this.confirmedIdentity = null
+        this.clockDocumentId = null
+        this.supportsEditorClock = false
+      }
       this.emit()
     }))
   }
@@ -114,6 +126,7 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
     // 换文档时先丢掉旧身份：回执没回显时也不能把旧身份附到新文档的播放命令上。
     if (sync !== undefined && sync.documentId !== this.confirmedIdentity?.documentId) {
       this.confirmedIdentity = null
+      this.clockDocumentId = null
     }
     // 未声明身份的旧调用方只发 script；工作台实际通道始终走完整身份。
     const payload: PushScriptRequest | { script: string } = sync === undefined
@@ -190,7 +203,7 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
     return result.files.filter((file): file is string => typeof file === 'string')
   }
 
-  /** 播放（05-12：服务端是唯一时间源；ack 不表示已开始）。 */
+  /** 兼容未声明编辑器时钟能力的播放端。 */
   play(start?: number, end?: number): void {
     this.client.send(WEBUI_MESSAGE.editorPlay, {
       ...(start === undefined ? {} : { start }),
@@ -201,21 +214,7 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
 
   /** 可等待的播放请求：用于打开 / 新建后自动播放，失败必须上抛。 */
   async playNow(): Promise<void> {
-    const result = await this.client.request<unknown>(WEBUI_MESSAGE.editorPlay, {
-      ...this.identityFields(),
-    })
-    if (typeof result !== 'object' || result === null || Array.isArray(result)) {
-      throw new Error('editor.play 回执格式错误')
-    }
-    if (!('ok' in result) || typeof result.ok !== 'boolean') {
-      throw new Error('editor.play 回执缺少 ok')
-    }
-    if (!result.ok) {
-      const reason = 'reason' in result && typeof result.reason === 'string' && result.reason.length > 0
-        ? result.reason
-        : '服务端拒绝了播放请求'
-      throw new Error(`editor.play 失败：${reason}`)
-    }
+    await this.requestPlaybackAck(WEBUI_MESSAGE.editorPlay, this.identityFields())
   }
 
   pause(): void {
@@ -228,6 +227,44 @@ export class WebUiTransport implements DocTransport, ValidationTransport, Previe
     this.client.send(WEBUI_MESSAGE.editorStop, {
       ...this.identityFields(),
     })
+  }
+
+  editorClock(): EditorPreviewClockPort | null {
+    return this.supportsEditorClock ? this.editorClockPort : null
+  }
+
+  private readonly editorClockPort: EditorPreviewClockPort = {
+    play: async (start) => {
+      const identity = this.confirmedIdentity
+      if (identity === null) throw new Error('模组尚未确认当前脚本')
+      this.clockDocumentId = identity.documentId
+      await this.requestPlaybackAck(WEBUI_MESSAGE.editorPlay, { ...identity, clock: 'editor', start })
+    },
+    sync: (time) => {
+      const documentId = this.clockDocumentId
+      if (documentId !== null) this.client.sendRealtime(WEBUI_MESSAGE.editorSyncTime, { documentId, time })
+    },
+    pause: async (time) => {
+      const documentId = this.clockDocumentId ?? this.confirmedIdentity?.documentId ?? null
+      if (documentId === null) throw new Error('编辑器播放会话已断开或切换脚本')
+      await this.requestPlaybackAck(WEBUI_MESSAGE.editorPause, { documentId, time })
+    },
+  }
+
+  private async requestPlaybackAck(type: string, data: unknown): Promise<void> {
+    const result = await this.client.request<unknown>(type, data)
+    if (typeof result !== 'object' || result === null || Array.isArray(result)) {
+      throw new Error(`${type} 回执格式错误`)
+    }
+    if (!('ok' in result) || typeof result.ok !== 'boolean') {
+      throw new Error(`${type} 回执缺少 ok`)
+    }
+    if (!result.ok) {
+      const reason = 'reason' in result && typeof result.reason === 'string' && result.reason.length > 0
+        ? result.reason
+        : '服务端拒绝了请求'
+      throw new Error(`${type} 失败：${reason}`)
+    }
   }
 
   /** `script.load` 失败即视为不存在（服务端没有单独的存在性接口）。 */

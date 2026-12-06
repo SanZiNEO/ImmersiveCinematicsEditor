@@ -43,7 +43,11 @@ import type {
   TrackSessionView,
   TrackViewEntry,
 } from '../../workbench/api/documents.ts'
-import type { PlaybackState, PreviewServicePort } from '../../workbench/api/preview.ts'
+import type {
+  EditorPreviewClockPort,
+  PlaybackState,
+  PreviewServicePort,
+} from '../../workbench/api/preview.ts'
 import type { SelectionServicePort } from '../../workbench/api/selection.ts'
 import type { ServiceRegistry } from '../../workbench/api/services.ts'
 import {
@@ -117,6 +121,36 @@ const NO_SELECTION: SelectionSnapshot = {
 }
 
 const DEFAULT_TRACK_SESSION: TrackSessionView = { visible: true, locked: false, muted: false }
+
+// 状态包短暂延迟时继续显示，长时间收不到新时间时停在最后估计的位置。
+const PLAYHEAD_SAMPLE_TIMEOUT_MS = 1000
+const EDITOR_CLOCK_SYNC_INTERVAL_MS = 1000 / 60
+const EDITOR_CLOCK_SYNC_EPSILON_MS = 0.5
+const EDITOR_SESSION_SNAPSHOT_INTERVAL_MS = 100
+
+interface PlaybackFrameClock {
+  now(): number
+  request(callback: FrameRequestCallback): number
+  cancel(id: number): void
+}
+
+interface EditorPlaybackSession {
+  clock: EditorPreviewClockPort
+  start: number
+  startedAt: number
+  end: number | null
+  followsFiniteEnd: boolean
+  lastSyncAt: number
+  lastSnapshotAt: number
+}
+
+const browserPlaybackClock: PlaybackFrameClock | undefined = typeof requestAnimationFrame === 'function'
+  ? {
+      now: () => performance.now(),
+      request: (callback) => requestAnimationFrame(callback),
+      cancel: (id) => cancelAnimationFrame(id),
+    }
+  : undefined
 
 /** 建一条默认会话快照（服务缺失 / 首次渲染前的占位，不是文档数据）。 */
 function emptySession(): SessionView {
@@ -533,6 +567,7 @@ export class TimelineController {
   private readonly preview: PreviewServicePort | undefined
   private readonly status: StatusApi | undefined
   private readonly catalog: CatalogIndex | undefined
+  private readonly frameClock: PlaybackFrameClock | undefined
   private readonly unsubscribers: Array<() => void> = []
   private disposed = false
   private lastRevision = Number.NaN
@@ -586,6 +621,15 @@ export class TimelineController {
   /** 预览播放状态（只读；时间仍以服务端 playback 为准）。 */
   readonly playing: Ref<boolean> = ref(false)
   readonly previewConnected: Ref<boolean> = ref(false)
+  private readonly animatedPlayhead = ref<number | null>(null)
+  readonly displayPlayhead = computed(() => this.animatedPlayhead.value ?? this.session.value.playhead)
+  private playbackSample: { time: number; receivedAt: number } | null = null
+  private playheadFrame: number | undefined
+  private playheadFrameAt = 0
+  private playbackPauseUntil: number | null = null
+  private editorPlayback: EditorPlaybackSession | null = null
+  private pendingEditorClock: EditorPreviewClockPort | null = null
+  private editorPlaybackToken = 0
 
   /** 预览定位队列（本地即时更新 + 单在途 + 最终 ACK 边界）。 */
   private readonly seekFlow: PreviewSeekFlow
@@ -603,7 +647,7 @@ export class TimelineController {
 
   private fittedDocId: string | null = null
 
-  constructor(services: ServiceRegistry) {
+  constructor(services: ServiceRegistry, frameClock = browserPlaybackClock) {
     const documents = services.get(DOCUMENT_SERVICE)
     const commands = services.get(DOCUMENT_COMMANDS)
     if (documents === undefined || commands === undefined) {
@@ -615,6 +659,7 @@ export class TimelineController {
     this.preview = services.get(PREVIEW_SERVICE)
     this.catalog = services.get(CATALOG_SERVICE)
     this.status = services.get(STATUS_SERVICE)
+    this.frameClock = frameClock
 
     this.seekFlow = new PreviewSeekFlow({
       send: (time) => this.documents.seekPreview(time),
@@ -674,6 +719,8 @@ export class TimelineController {
     }
     this.disposed = true
     this.scrubbing = false
+    this.leaveEditorPlayback(null)
+    this.resetPlaybackDisplay()
     this.cancelPendingPlay()
     // 销毁：等待中的播放 / 旧定位结果全部作废，物理闸门立即释放。
     this.seekFlow.reset(true)
@@ -945,9 +992,11 @@ export class TimelineController {
     if (target === null) {
       return
     }
+    this.interruptEditorPlayback()
     this.cancelPendingPlay()
     this.scrubbing = false
     this.playing.value = false
+    this.resetPlaybackDisplay()
     this.documents.setPlayhead(target)
     this.playTarget = target
     void this.seekFlow.finish(target)
@@ -963,9 +1012,11 @@ export class TimelineController {
       return
     }
     // 新拖动取消排队中的显式播放，避免 ACK 后在拖动中迟发。
+    this.interruptEditorPlayback()
     this.cancelPendingPlay()
     this.scrubbing = true
     this.playing.value = false
+    this.resetPlaybackDisplay()
     this.documents.setPlayhead(target)
     this.playTarget = target
     this.seekFlow.begin(target)
@@ -1072,8 +1123,10 @@ export class TimelineController {
     if (preview === undefined) {
       return
     }
+    this.interruptEditorPlayback()
     this.scrubbing = false
     this.playing.value = false
+    this.resetPlaybackDisplay()
     this.cancelPendingPlay()
     const token = this.playGateToken
     void this.seekFlow.finish(start).then((delivered) => {
@@ -1198,7 +1251,7 @@ export class TimelineController {
   }
 
   addMarkerAtPlayhead(): void {
-    this.documents.addMarker(this.session.value.playhead)
+    this.documents.addMarker(this.displayPlayhead.value)
   }
 
   /** 在指定时间添加标记（标尺右键用）。 */
@@ -1324,7 +1377,7 @@ export class TimelineController {
     return {
       enabled: this.snapEnabled.value,
       thresholdPx: SNAP_THRESHOLD_PX,
-      playhead: this.session.value.playhead,
+      playhead: this.displayPlayhead.value,
       clipEdges: edges,
       markers: [...this.session.value.markers],
       loopStart: this.view.value?.loopStart ?? null,
@@ -1493,7 +1546,7 @@ export class TimelineController {
     if (primary === undefined) {
       return this.fail('没有选中片段')
     }
-    return this.splitClip(primary, this.session.value.playhead)
+    return this.splitClip(primary, this.displayPlayhead.value)
   }
 
   deleteSelection(ripple = false): CommitOutcome {
@@ -1683,7 +1736,7 @@ export class TimelineController {
     if (target === undefined) {
       return false
     }
-    return this.pasteEntries(entries, this.session.value.playhead, target.trackId)
+    return this.pasteEntries(entries, this.displayPlayhead.value, target.trackId)
   }
 
   // ── 视图 / 缩放 ──────────────────────────────────────────────
@@ -1736,11 +1789,11 @@ export class TimelineController {
   // ── 脚本 A-B ────────────────────────────────────────────────
 
   setLoopInAtPlayhead(): boolean {
-    return this.setLoopEndpoint('start', this.session.value.playhead)
+    return this.setLoopEndpoint('start', this.displayPlayhead.value)
   }
 
   setLoopOutAtPlayhead(): boolean {
-    return this.setLoopEndpoint('end', this.session.value.playhead)
+    return this.setLoopEndpoint('end', this.displayPlayhead.value)
   }
 
   clearLoop(): boolean {
@@ -1793,6 +1846,42 @@ export class TimelineController {
 
   // ── 播放 ─────────────────────────────────────────────────────
 
+  /**
+   * 宿主已完成推送 / 定位后的统一预览入口。
+   *
+   * 成功等待编辑器时钟的 `play()` ACK 后 resolve；没有有限内容且未给显式终点时
+   * 直接停在起始点。旧传输层没有 `editorClock()` 时仍调用原 `play()`。
+   */
+  async playFromPreview(start: number, end?: number): Promise<void> {
+    const preview = this.preview
+    if (!this.canPlay.value || preview === undefined) {
+      throw new Error(this.transportReason.value ?? '未连接播放端')
+    }
+    if (!Number.isFinite(start)) {
+      throw new RangeError('播放起点必须是有限数字')
+    }
+    const target = Math.max(0, start)
+    this.cancelPendingPlay()
+    this.interruptEditorPlayback()
+
+    const plan = this.editorPlaybackPlan(target, end)
+    if (plan.empty) {
+      this.documents.setPlayhead(target)
+      this.resetPlaybackDisplay()
+      return
+    }
+    const clock = this.preview?.editorClock?.() ?? null
+    if (clock === null) {
+      if (plan.end === null) {
+        preview.play(target)
+      } else {
+        preview.play(target, plan.end)
+      }
+      return
+    }
+    await this.startEditorPlayback(clock, target, plan.end, plan.followsFiniteEnd)
+  }
+
   play(): boolean {
     const preview = this.preview
     if (!this.canPlay.value || preview === undefined) {
@@ -1840,12 +1929,16 @@ export class TimelineController {
    * 避免游戏播放旧脚本。推送失败 / 被新意图取代则不播放。
    */
   private startWhenSynced(preview: PreviewServicePort, target: number | null): boolean {
-    return this.runAfterPreviewFlush(() => this.startPlay(preview, target))
+    return this.runAfterPreviewFlush(() => {
+      void this.startPlay(preview, target)
+    })
   }
 
   /** 事件预览保留自己的起止范围，但同样先推送待发修订并经过播放门。 */
   private startRangeWhenSynced(preview: PreviewServicePort, start: number, end: number): boolean {
-    return this.runAfterPreviewFlush(() => preview.play(start, end))
+    return this.runAfterPreviewFlush(() => {
+      void this.startResolvedPlay(preview, start, end)
+    })
   }
 
   private runAfterPreviewFlush(start: () => void): boolean {
@@ -1870,6 +1963,12 @@ export class TimelineController {
         return
       }
       start()
+    }, (error: unknown) => {
+      if (token !== this.playGateToken || this.disposed) {
+        return
+      }
+      this.playQueued = false
+      this.notify(`推送当前修订失败：${errorText(error)}`, 'warning')
     })
     return true
   }
@@ -1879,16 +1978,172 @@ export class TimelineController {
     this.playQueued = false
   }
 
-  private startPlay(preview: PreviewServicePort, target: number | null): void {
+  private async startPlay(preview: PreviewServicePort, target: number | null): Promise<void> {
     // 用户定位后显式播放用该目标；否则沿用旧起点：预览范围起点或 0。
     // A-B 是模组循环，不改变预览 play 的起点；预览范围只额外约束结束点。
     const range = this.session.value.previewRange
     const start = Math.max(0, target ?? range?.start ?? 0)
-    const end = range === null || range.end <= start
-      ? this.displayRange.value.end
-      : range.end
     this.playTarget = null
-    preview.play(start, end)
+    this.playbackPauseUntil = null
+    const clock = this.preview?.editorClock?.() ?? null
+    if (clock === null) {
+      const end = range === null || range.end <= start
+        ? this.displayRange.value.end
+        : range.end
+      preview.play(start, end)
+      return
+    }
+    const plan = this.editorPlaybackPlan(start)
+    if (plan.empty) {
+      this.documents.setPlayhead(start)
+      this.playing.value = false
+      this.resetPlaybackDisplay()
+      return
+    }
+    try {
+      await this.startEditorPlayback(clock, start, plan.end, plan.followsFiniteEnd)
+    } catch (error: unknown) {
+      this.notify(`播放失败：${errorText(error)}`, 'warning')
+    }
+  }
+
+  private async startResolvedPlay(
+    preview: PreviewServicePort,
+    start: number,
+    end: number,
+  ): Promise<void> {
+    const clock = this.preview?.editorClock?.() ?? null
+    if (clock === null) {
+      preview.play(start, end)
+      return
+    }
+    if (end <= start) {
+      this.documents.setPlayhead(start)
+      this.playing.value = false
+      this.resetPlaybackDisplay()
+      return
+    }
+    try {
+      await this.startEditorPlayback(clock, start, end, false)
+    } catch (error: unknown) {
+      this.notify(`播放失败：${errorText(error)}`, 'warning')
+    }
+  }
+
+  private editorPlaybackPlan(
+    start: number,
+    explicitEnd?: number,
+  ): { end: number | null; empty: boolean; followsFiniteEnd: boolean } {
+    if (explicitEnd !== undefined && Number.isFinite(explicitEnd)) {
+      return {
+        end: Math.max(start, explicitEnd),
+        empty: explicitEnd <= start,
+        followsFiniteEnd: false,
+      }
+    }
+    const range = this.session.value.previewRange
+    if (range !== null && Number.isFinite(range.end) && range.end > start) {
+      return { end: range.end, empty: false, followsFiniteEnd: false }
+    }
+    const display = this.displayRange.value
+    if (display.infinite) {
+      return { end: null, empty: false, followsFiniteEnd: true }
+    }
+    const finiteEnd = display.finiteEnd
+    if (finiteEnd === null || finiteEnd <= start) {
+      return { end: null, empty: true, followsFiniteEnd: true }
+    }
+    return { end: finiteEnd, empty: false, followsFiniteEnd: true }
+  }
+
+  private async startEditorPlayback(
+    clock: EditorPreviewClockPort,
+    start: number,
+    end: number | null,
+    followsFiniteEnd: boolean,
+  ): Promise<void> {
+    const token = ++this.editorPlaybackToken
+    this.pendingEditorClock = clock
+    this.editorPlayback = null
+    this.playing.value = false
+    this.resetPlaybackDisplay()
+    try {
+      await clock.play(start)
+    } catch (error: unknown) {
+      if (token === this.editorPlaybackToken) {
+        this.pendingEditorClock = null
+        this.playing.value = false
+        this.resetPlaybackDisplay()
+      }
+      throw error
+    }
+    if (token !== this.editorPlaybackToken || this.disposed) {
+      return
+    }
+    this.pendingEditorClock = null
+    if (!this.preview?.connected()) {
+      throw new Error('播放连接已断开')
+    }
+    const now = this.frameClock?.now() ?? 0
+    this.documents.setPlayhead(start)
+    this.animatedPlayhead.value = start
+    const playback: EditorPlaybackSession = {
+      clock,
+      start,
+      startedAt: now,
+      end,
+      followsFiniteEnd,
+      lastSyncAt: now,
+      lastSnapshotAt: now,
+    }
+    this.editorPlayback = playback
+    this.refreshEditorPlaybackEnd()
+    if (this.editorPlayback !== playback) {
+      return
+    }
+    this.playing.value = true
+    this.playbackHold = this.preview.playback()
+    try {
+      clock.sync(start)
+    } catch {
+      // 样本同步失败由下一次帧和 pause() 的可靠终点继续收口。
+    }
+    if (this.frameClock !== undefined) {
+      this.playheadFrameAt = now
+      this.playheadFrame = this.frameClock.request(this.renderEditorPlayback)
+    }
+  }
+
+  /**
+   * 只撤销控制器自己的权威播放，不取消内部 seek ACK 的 play gate，
+   * 也不向游戏发 stop / pause。下一次真实 seek 会接管物理位置。
+   */
+  interruptEditorPlayback(): void {
+    const clock = this.editorPlayback?.clock ?? this.pendingEditorClock
+    if (clock === null) {
+      return
+    }
+    const time = this.clampSeekTime(this.displayPlayhead.value)
+    this.leaveEditorPlayback(time)
+  }
+
+  private leaveEditorPlayback(commitTime: number | null): EditorPreviewClockPort | null {
+    const clock = this.editorPlayback?.clock ?? this.pendingEditorClock
+    if (clock === null) {
+      return null
+    }
+    this.editorPlaybackToken += 1
+    this.editorPlayback = null
+    this.pendingEditorClock = null
+    this.playing.value = false
+    this.cancelPlaybackFrame()
+    if (commitTime !== null) {
+      this.documents.setPlayhead(commitTime)
+    }
+    this.animatedPlayhead.value = null
+    this.playbackPauseUntil = null
+    this.playbackHold = this.preview?.playback() ?? null
+    return clock
   }
 
   pause(): void {
@@ -1897,6 +2152,16 @@ export class TimelineController {
       return
     }
     this.cancelPendingPlay()
+    const clock = this.editorPlayback?.clock ?? this.pendingEditorClock
+    if (clock !== null) {
+      const time = this.clampSeekTime(this.displayPlayhead.value) ?? 0
+      this.leaveEditorPlayback(time)
+      void clock.pause(time).catch((error: unknown) => {
+        this.notify(`暂停失败：${errorText(error)}`, 'warning')
+      })
+      return
+    }
+    this.holdPlaybackDisplay()
     this.preview.pause()
   }
 
@@ -1906,6 +2171,17 @@ export class TimelineController {
       return
     }
     this.cancelPendingPlay()
+    this.playTarget = null
+    const clock = this.leaveEditorPlayback(0) ?? this.preview.editorClock?.() ?? null
+    if (clock !== null) {
+      this.resetPlaybackDisplay()
+      if (this.session.value.playhead !== 0) this.documents.setPlayhead(0)
+      void clock.pause(0).catch((error: unknown) => {
+        this.notify(`停止失败：${errorText(error)}`, 'warning')
+      })
+      return
+    }
+    this.holdPlaybackDisplay()
     this.preview.stop()
   }
 
@@ -1921,8 +2197,16 @@ export class TimelineController {
     if (this.disposed) {
       return
     }
-    if (this.lastDocPath !== undefined
-      && (summary.path !== this.lastDocPath || summary.docId !== this.lastDocId)) {
+    const documentChanged = this.lastDocPath !== undefined
+      && (summary.path !== this.lastDocPath || summary.docId !== this.lastDocId)
+    if (documentChanged) {
+      const clock = this.editorPlayback?.clock ?? this.pendingEditorClock
+      this.leaveEditorPlayback(null)
+      if (clock !== null) {
+        void clock.pause(0).catch((error: unknown) => {
+          this.notify(`切换文档时停止预览失败：${errorText(error)}`, 'warning')
+        })
+      }
       this.abandonSeek()
     }
     this.lastDocPath = summary.path
@@ -1933,6 +2217,12 @@ export class TimelineController {
     }
     this.session.value = this.documents.sessionView()
     this.selection.value = this.selectionService?.snapshot() ?? this.selection.value
+    const sync = this.documents.previewSync?.()
+    if (sync?.status === 'rejected' && sync.revision === summary.revision
+      && (this.editorPlayback !== null || this.pendingEditorClock !== null)) {
+      this.pause()
+    }
+    this.refreshEditorPlaybackEnd()
   }
 
   /** 文档窗口变化：卸掉旧定位尾项 / 等待者；断线时立即解锁。 */
@@ -1941,6 +2231,8 @@ export class TimelineController {
     this.playTarget = null
     this.cancelPendingPlay()
     this.playing.value = false
+    this.leaveEditorPlayback(null)
+    this.resetPlaybackDisplay()
     // 旧文档的播放态缓存不能回填到新文档。
     this.playbackHold = this.preview?.playback() ?? null
     this.seekFlow.reset(!(this.preview?.connected() ?? false))
@@ -1955,17 +2247,28 @@ export class TimelineController {
     this.previewConnected.value = connected
     if (changed) {
       // 连接边界：旧回执 / 旧播放态失效；重连后等新的 playback.state。
+      if (!connected) {
+        const time = this.clampSeekTime(this.displayPlayhead.value) ?? 0
+        this.leaveEditorPlayback(time)
+      } else {
+        this.leaveEditorPlayback(null)
+      }
       this.scrubbing = false
       this.playTarget = null
       this.cancelPendingPlay()
       this.playing.value = false
-      this.playbackHold = null
+      this.playbackHold = connected ? this.preview.playback() : null
       this.seekFlow.reset(!connected)
+      this.resetPlaybackDisplay()
       return
     }
     if (!connected) {
       // 断线时旧的 playing/time 不能把本地 UI 拉回去。
       this.playing.value = false
+      return
+    }
+    if ((this.preview.editorClock?.() ?? null) !== null) {
+      // 编辑器权威时钟存在时，playback.state 只是模组回报，不能回写本地头或 playing。
       return
     }
     if (this.seekFlow.busy) {
@@ -1981,13 +2284,161 @@ export class TimelineController {
       }
       this.playbackHold = null
     }
-    this.playing.value = state.playing
-    if (state.playing && Number.isFinite(state.time)) {
-      const next = Math.max(0, state.time)
-      if (Math.abs(next - this.session.value.playhead) > 0.0005) {
+    const wasPlaying = this.playing.value
+    if (!Number.isFinite(state.time)) return
+    const next = Math.max(0, state.time)
+    const clock = this.frameClock
+    if (!state.playing) {
+      this.playing.value = false
+      if (wasPlaying || this.playbackPauseUntil !== null) {
         this.documents.setPlayhead(next)
+        this.resetPlaybackDisplay()
+      }
+      return
+    }
+
+    if (clock !== undefined && this.playbackPauseUntil !== null && clock.now() < this.playbackPauseUntil) {
+      return
+    }
+    this.playbackPauseUntil = null
+    this.playing.value = true
+    if (Math.abs(next - this.session.value.playhead) > 0.0005) {
+      this.documents.setPlayhead(next)
+    }
+    if (clock === undefined || this.playbackSample?.time === next) return
+
+    const now = clock.now()
+    const previous = this.playbackSample
+    const resumedAfterGap = previous !== null && now - previous.receivedAt >= PLAYHEAD_SAMPLE_TIMEOUT_MS
+      && next - (this.animatedPlayhead.value ?? next) > PLAYHEAD_SAMPLE_TIMEOUT_MS / 1000
+    if (previous === null || next < previous.time || resumedAfterGap) {
+      this.animatedPlayhead.value = next
+      this.playheadFrameAt = now
+    }
+    this.playbackSample = { time: next, receivedAt: now }
+    if (this.playheadFrame === undefined) {
+      this.playheadFrameAt = now
+      this.playheadFrame = clock.request(this.renderPlayback)
+    }
+  }
+
+  /** 本地权威播放的逐帧显示与量化到帧时钟间隔的模组同步。 */
+  private readonly renderEditorPlayback = (timestamp: number): void => {
+    this.playheadFrame = undefined
+    const playback = this.editorPlayback
+    if (playback === null || this.disposed) {
+      return
+    }
+    const at = Math.max(playback.startedAt, timestamp)
+    this.refreshEditorPlaybackEnd(playback)
+    if (this.editorPlayback !== playback) {
+      return
+    }
+    const raw = playback.start + (at - playback.startedAt) / 1000
+    if (playback.end !== null && raw >= playback.end) {
+      this.finishEditorPlaybackAtEnd(playback, playback.end)
+      return
+    }
+    this.animatedPlayhead.value = raw
+    const snapshotSlots = Math.floor((at - playback.lastSnapshotAt + EDITOR_CLOCK_SYNC_EPSILON_MS)
+      / EDITOR_SESSION_SNAPSHOT_INTERVAL_MS)
+    if (snapshotSlots > 0) {
+      playback.lastSnapshotAt += snapshotSlots * EDITOR_SESSION_SNAPSHOT_INTERVAL_MS
+      this.documents.setPlayhead(raw)
+      if (this.editorPlayback !== playback) {
+        return
       }
     }
+    const syncSlots = Math.floor((at - playback.lastSyncAt + EDITOR_CLOCK_SYNC_EPSILON_MS)
+      / EDITOR_CLOCK_SYNC_INTERVAL_MS)
+    if (syncSlots > 0) {
+      // 跳过过期时间槽，避免掉帧后补发旧样本，也避免 60fps 下被亚毫秒抖动拖成隔帧发送。
+      playback.lastSyncAt += syncSlots * EDITOR_CLOCK_SYNC_INTERVAL_MS
+      try {
+        playback.clock.sync(raw)
+      } catch {
+        // 非阻塞样本失败不改变本地权威时间，下一次帧继续采样本。
+      }
+    }
+    if (this.frameClock !== undefined) {
+      this.playheadFrameAt = at
+      this.playheadFrame = this.frameClock.request(this.renderEditorPlayback)
+    }
+  }
+
+  private refreshEditorPlaybackEnd(playback = this.editorPlayback): void {
+    if (playback === null || !playback.followsFiniteEnd) {
+      return
+    }
+    const display = this.displayRange.value
+    playback.end = display.infinite ? null : display.finiteEnd
+    if (playback.end !== null && this.displayPlayhead.value >= playback.end) {
+      this.finishEditorPlaybackAtEnd(playback, playback.end)
+    }
+  }
+
+  private finishEditorPlaybackAtEnd(playback: EditorPlaybackSession, end: number): void {
+    if (this.editorPlayback !== playback) {
+      return
+    }
+    this.editorPlaybackToken += 1
+    this.editorPlayback = null
+    this.pendingEditorClock = null
+    this.playing.value = false
+    this.cancelPlaybackFrame()
+    try {
+      playback.clock.sync(end)
+    } catch {
+      // pause(end) 仍是终点的可靠路径。
+    }
+    this.documents.setPlayhead(end)
+    this.animatedPlayhead.value = null
+    this.playbackPauseUntil = null
+    this.playbackHold = this.preview?.playback() ?? null
+    void playback.clock.pause(end).catch((error: unknown) => {
+      this.notify(`到达播放终点后暂停失败：${errorText(error)}`, 'warning')
+    })
+  }
+
+  /** 刷新显示用的时间；模组时间仍按原样写进会话。 */
+  private readonly renderPlayback = (timestamp: number): void => {
+    this.playheadFrame = undefined
+    const sample = this.playbackSample
+    const current = this.animatedPlayhead.value
+    if (sample === null || current === null) return
+
+    const deadline = sample.receivedAt + PLAYHEAD_SAMPLE_TIMEOUT_MS
+    const at = Math.max(this.playheadFrameAt, Math.min(timestamp, deadline))
+    const elapsed = (at - this.playheadFrameAt) / 1000
+    const target = sample.time + Math.max(0, at - sample.receivedAt) / 1000
+    // 小幅调速校准抖动，不用每条状态包直接跳到新位置。
+    const rate = Math.max(0.5, Math.min(1.5, 1 + (target - current - elapsed) / 0.25))
+    this.animatedPlayhead.value = current + elapsed * rate
+    this.playheadFrameAt = at
+    if (timestamp < deadline) {
+      this.playheadFrame = this.frameClock?.request(this.renderPlayback)
+    }
+  }
+
+  private holdPlaybackDisplay(): void {
+    const clock = this.frameClock
+    if (clock === undefined) return
+    this.playbackPauseUntil = clock.now() + PLAYHEAD_SAMPLE_TIMEOUT_MS
+    this.cancelPlaybackFrame()
+  }
+
+  private resetPlaybackDisplay(): void {
+    this.cancelPlaybackFrame()
+    this.animatedPlayhead.value = null
+    this.playbackPauseUntil = null
+  }
+
+  private cancelPlaybackFrame(): void {
+    if (this.playheadFrame !== undefined) {
+      this.frameClock?.cancel(this.playheadFrame)
+      this.playheadFrame = undefined
+    }
+    this.playbackSample = null
   }
 
   // ── 内部：提交 ───────────────────────────────────────────────
@@ -2012,7 +2463,7 @@ export class TimelineController {
 
   private appendTime(track: TrackViewEntry): number {
     if (track.clips.length === 0) {
-      return Math.max(0, this.session.value.playhead)
+      return Math.max(0, this.displayPlayhead.value)
     }
     let end = 0
     for (const clip of track.clips) {

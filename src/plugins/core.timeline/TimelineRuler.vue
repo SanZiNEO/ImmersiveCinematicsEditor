@@ -6,7 +6,7 @@
  * - A-B 拖动只在松手时 emit `loopChange`（一次文档命令）；
  * - Shift+拖动只改会话预览范围，不碰 `doc.timeline.loop_*`。
  */
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watchPostEffect, type ComputedRef } from 'vue'
 import {
   chooseRulerInterval,
   rulerTicks,
@@ -21,7 +21,7 @@ import { formatSeconds } from './model.ts'
 const props = defineProps<{
   scale: TimelineScale
   displayRange: DisplayRange
-  playhead: number
+  playhead: ComputedRef<number>
   markers: readonly number[]
   loopStart: number | null
   loopEnd: number | null
@@ -51,6 +51,7 @@ type RulerGesture =
   | { kind: 'marker'; pointerId: number; from: number; current: number; moved: boolean }
 
 const rootEl = ref<HTMLElement | null>(null)
+const playheadEl = ref<HTMLElement | null>(null)
 const gesture = ref<RulerGesture | null>(null)
 
 const width = computed(() => Math.max(1, props.scale.viewportWidth))
@@ -69,8 +70,13 @@ const ticks = computed(() => {
   return result
 })
 
-const playheadX = computed(() => timeToScreenX(props.playhead, props.scale))
-const playheadLabel = computed(() => `${formatSeconds(props.playhead)}s`)
+const playheadLabel = computed(() => `${formatSeconds(props.playhead.value)}s`)
+watchPostEffect(() => {
+  if (playheadEl.value !== null) {
+    const x = timeToScreenX(props.playhead.value, props.scale)
+    playheadEl.value.style.transform = `translateX(${x}px)`
+  }
+})
 
 function xOf(time: number): number {
   return timeToScreenX(time, props.scale)
@@ -395,12 +401,12 @@ function onKeydown(event: KeyboardEvent): void {
   const step = event.shiftKey ? 1 : 0.5
   if (event.key === 'ArrowLeft') {
     event.preventDefault()
-    emit('seek', Math.max(0, props.playhead - step))
+    emit('seek', Math.max(0, props.playhead.value - step))
     return
   }
   if (event.key === 'ArrowRight') {
     event.preventDefault()
-    emit('seek', clampTime(props.playhead + step))
+    emit('seek', clampTime(props.playhead.value + step))
     return
   }
   if (event.key === 'Home') {
@@ -478,7 +484,7 @@ const markerDragging = computed(() => gesture.value?.kind === 'marker')
       title="拖动设置循环出点（B）"
       @pointerdown="beginLoopDrag($event, 'end')"
     ></button>
-    <div class="timeline-ruler__playhead" :style="{ left: `${playheadX}px` }" aria-hidden="true">
+    <div ref="playheadEl" class="timeline-ruler__playhead" aria-hidden="true">
       <span class="timeline-ruler__bubble">{{ playheadLabel }}</span>
     </div>
     <span class="sr-only">{{ `标尺间隔 ${interval} 秒` }}</span>
@@ -619,6 +625,7 @@ const markerDragging = computed(() => gesture.value?.kind === 'marker')
 .timeline-ruler__playhead {
   position: absolute;
   top: 0;
+  left: 0;
   bottom: 0;
   width: 1px;
   pointer-events: none;

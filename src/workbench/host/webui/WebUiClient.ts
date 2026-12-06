@@ -137,6 +137,13 @@ export class WebUiClient {
     }
   }
 
+  /** 实时样本可以跳过，下次采样会直接给出更新的时间。 */
+  sendRealtime(type: string, data: unknown): void {
+    const socket = this.socket
+    if (socket === null || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 0) return
+    this.send(type, data)
+  }
+
   /** 订阅服务端推送（按 `type`）。 */
   on(type: string, listener: (data: unknown) => void): () => void {
     let listeners = this.messageListeners.get(type)
@@ -245,9 +252,9 @@ export class WebUiClient {
       socket.onopen = () => {
         if (this.socket !== socket) return
         this.failureCount = 0
+        this.send(WEBUI_MESSAGE.hello, {})
         this.setConnected(true)
         this.setStatus('connected', null)
-        this.send(WEBUI_MESSAGE.hello, {})
       }
 
       socket.onmessage = (event) => {

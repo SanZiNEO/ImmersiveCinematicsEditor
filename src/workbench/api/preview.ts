@@ -53,6 +53,13 @@ export interface PlaybackState {
   playing: boolean
 }
 
+/** 游戏按编辑器给出的时间求值，最后一次暂停定位需要模组确认。 */
+export interface EditorPreviewClockPort {
+  play(start: number): Promise<void>
+  sync(time: number): void
+  pause(time: number): Promise<void>
+}
+
 /** 预览流服务（宿主实现，面板只读）。 */
 export interface PreviewServicePort {
   connected(): boolean
@@ -65,10 +72,12 @@ export interface PreviewServicePort {
   subscribe(listener: () => void): () => void
   /** 请求服务端刷新一帧（`editor.previewConfig` 的副作用）。 */
   requestRefresh(): void
-  /** 播放（可选起止秒）；状态以 `playback.state` 回推，不本地计时。 */
+  /** 兼容旧播放端的播放控制。 */
   play(start?: number, end?: number): void
   pause(): void
   stop(): void
+  /** 模组声明支持编辑器时钟后可用。 */
+  editorClock?(): EditorPreviewClockPort | null
   /** 只读连接状态与可读原因（可选；缺失时面板回落到 `connected()`）。 */
   connection?(): { status: string; reason: string | null }
   /** 显式重试连接（可选；退避停止/缺 token 后由用户触发）。 */

@@ -1411,6 +1411,8 @@ function createWindow() {
     backgroundColor: background,
     webPreferences: {
       preload: PRELOAD_PATH,
+      // 切到游戏窗口观察预览时，编辑器仍需按帧推进并发送预览时钟。
+      backgroundThrottling: false,
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,

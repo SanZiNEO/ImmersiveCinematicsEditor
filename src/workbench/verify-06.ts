@@ -159,10 +159,58 @@ function openStore(catalog: CatalogIndex, raw: JsonObject, options: { coalesceWi
   return { store, clipKey: handle.key, doc: parsed.doc }
 }
 
+interface EditorClockHarnessPort {
+  play(start: number): Promise<void>
+  sync(time: number): void
+  pause(time: number): Promise<void>
+}
+
+class ControlledEditorClock implements EditorClockHarnessPort {
+  readonly plays: number[] = []
+  readonly syncs: number[] = []
+  readonly pauses: number[] = []
+  autoAckPlay = true
+
+  private readonly pendingPlays: Array<{
+    start: number
+    resolve: () => void
+    reject: (reason?: unknown) => void
+  }> = []
+
+  play(start: number): Promise<void> {
+    this.plays.push(start)
+    if (this.autoAckPlay) {
+      return Promise.resolve()
+    }
+    return new Promise<void>((resolve, reject) => {
+      this.pendingPlays.push({ start, resolve, reject })
+    })
+  }
+
+  sync(time: number): void {
+    this.syncs.push(time)
+  }
+
+  pause(time: number): Promise<void> {
+    this.pauses.push(time)
+    return Promise.resolve()
+  }
+
+  resolveNextPlay(): boolean {
+    const next = this.pendingPlays.shift()
+    if (next === undefined) {
+      return false
+    }
+    next.resolve()
+    return true
+  }
+}
+
 /** 可控 ACK 的预览传输：seek 只有在测试显式 resolve 后才算完成。 */
 class ScrubPreviewTransport implements DocTransport, ValidationTransport, PreviewServicePort {
   autoAckSeeks = true
   connectedFlag = true
+  editorClockValue: ControlledEditorClock | null = null
   readonly seeks: number[] = []
   readonly plays: Array<{ start?: number; end?: number }> = []
   pauseCount = 0
@@ -281,6 +329,10 @@ class ScrubPreviewTransport implements DocTransport, ValidationTransport, Previe
     // 自检不触发预览刷新。
   }
 
+  editorClock(): ControlledEditorClock | null {
+    return this.editorClockValue
+  }
+
   private emit(): void {
     for (const listener of [...this.listeners]) {
       listener()
@@ -292,13 +344,19 @@ interface ScrubHarness {
   transport: ScrubPreviewTransport
   service: DocumentServiceImpl
   controller: TimelineController
+  editorClock: ControlledEditorClock | null
   dispose(): void
 }
 
 /** 打开真实文档服务 + 控制器；seek 默认挂起，由用例决定何时 ACK。 */
-async function createScrubHarness(catalog: CatalogIndex, options: { connected?: boolean } = {}): Promise<ScrubHarness> {
+async function createScrubHarness(catalog: CatalogIndex, options: {
+  connected?: boolean
+  frameClock?: ConstructorParameters<typeof TimelineController>[1]
+  useEditorClock?: boolean
+} = {}): Promise<ScrubHarness> {
   const transport = new ScrubPreviewTransport()
   transport.connectedFlag = options.connected ?? true
+  transport.editorClockValue = options.useEditorClock === true ? new ControlledEditorClock() : null
   const service = new DocumentServiceImpl({
     catalog,
     transport,
@@ -318,12 +376,13 @@ async function createScrubHarness(catalog: CatalogIndex, options: { connected?: 
   services.provide(DOCUMENT_SERVICE, service)
   services.provide(DOCUMENT_COMMANDS, service)
   services.provide(PREVIEW_SERVICE, transport)
-  const controller = new TimelineController(services)
+  const controller = new TimelineController(services, options.frameClock)
   controller.setViewportWidth(800)
   return {
     transport,
     service,
     controller,
+    editorClock: transport.editorClockValue,
     dispose: () => {
       controller.dispose()
       service.dispose()
@@ -1289,6 +1348,245 @@ async function main(): Promise<void> {
         closeTo(controller.session.value.playhead, 2.6), controller.session.value.playhead)
     } finally {
       harness.dispose()
+    }
+  }
+
+  // 稀疏状态包之间只推进显示，收到暂停和定位时回到真实时间。
+  {
+    let now = 0
+    let nextId = 0
+    const frames = new Map<number, FrameRequestCallback>()
+    const step = (elapsed: number) => {
+      now += elapsed
+      const callbacks = [...frames.values()]
+      frames.clear()
+      for (const callback of callbacks) callback(now)
+    }
+    const harness = await createScrubHarness(catalog, {
+      frameClock: {
+        now: () => now,
+        request: (callback) => {
+          frames.set(++nextId, callback)
+          return nextId
+        },
+        cancel: (id) => { frames.delete(id) },
+      },
+    })
+    const { controller, transport } = harness
+    const display = () => controller.displayPlayhead.value
+    try {
+      transport.setPlayback({ time: 0, playing: true })
+      step(200)
+      check('播放头：两条状态之间只推进显示时间', closeTo(display(), 0.2)
+        && closeTo(controller.session.value.playhead, 0))
+
+      transport.setPlayback({ time: 0.3, playing: true })
+      check('播放头：新时间包校准时不直接跳动', closeTo(display(), 0.2))
+      step(100)
+      check('播放头：逐帧向模组时间校准', display() > 0.3 && display() < 0.4)
+
+      step(600)
+      transport.setPlayback({ time: 0.3, playing: true })
+      step(350)
+      const frozen = display()
+      step(100)
+      check('播放头：没有新的播放时间就停止外推', frames.size === 0 && closeTo(display(), frozen))
+
+      transport.setPlayback({ time: 1.5, playing: true })
+      step(100)
+      const beforePause = display()
+      controller.pause()
+      transport.setPlayback({ time: 1.6, playing: true })
+      step(100)
+      check('播放头：点击暂停停止推进，旧播放状态不能立即续播', closeTo(display(), beforePause))
+      transport.setPlayback({ time: 1.62, playing: false })
+      check('播放头：暂停位置以模组回报为准', closeTo(display(), 1.62) && frames.size === 0)
+
+      transport.setPlayback({ time: 2, playing: true })
+      step(100)
+      transport.setPlayback({ time: 0.5, playing: true })
+      check('播放头：模组播放位置回退时直接对齐', closeTo(display(), 0.5))
+      controller.seek(4)
+      step(100)
+      check('播放头：手动定位取消动画并显示本地目标', closeTo(display(), 4) && frames.size === 0)
+      await settleScrub()
+      transport.resolveNextSeek()
+      await settleScrub()
+      transport.setPlayback({ time: 4, playing: true })
+      step(100)
+      check('播放头：定位期间的旧回执退出后可以继续推进', display() > 4 && frames.size === 1)
+      transport.setConnected(false)
+      step(100)
+      check('播放头：断线后保持静止', closeTo(display(), 4) && frames.size === 0)
+      transport.setConnected(true)
+      transport.setPlayback({ time: 4.2, playing: true })
+      check('播放头：重连后的新状态重新启动动画', frames.size === 1)
+    } finally {
+      harness.dispose()
+      check('播放头：销毁时清理动画回调', frames.size === 0)
+    }
+  }
+
+  // 编辑器权威时钟：ACK 后本地单调推进，模组回报不回写，有限终点自动 pause。
+  {
+    let now = 0
+    let nextId = 0
+    const frames = new Map<number, FrameRequestCallback>()
+    const step = (elapsed: number) => {
+      now += elapsed
+      const callbacks = [...frames.values()]
+      frames.clear()
+      for (const callback of callbacks) callback(now)
+    }
+    const harness = await createScrubHarness(catalog, {
+      useEditorClock: true,
+      frameClock: {
+        now: () => now,
+        request: (callback) => {
+          frames.set(++nextId, callback)
+          return nextId
+        },
+        cancel: (id) => { frames.delete(id) },
+      },
+    })
+    const { controller, service, transport, editorClock } = harness
+    if (editorClock === null) {
+      throw new Error('编辑器时钟夹具缺失')
+    }
+    try {
+      editorClock.autoAckPlay = false
+      const firstPlay = controller.playFromPreview(1)
+      await settleScrub()
+      check('06-13 编辑器时钟：playFromPreview 等待模组 ACK',
+        editorClock.plays.length === 1
+        && editorClock.plays[0] === 1
+        && !controller.playing.value
+        && transport.plays.length === 0,
+        { plays: editorClock.plays, transportPlays: transport.plays })
+      editorClock.resolveNextPlay()
+      await firstPlay
+      check('06-13 编辑器时钟：ACK 后从显式起点启动本地时钟',
+        controller.playing.value && closeTo(controller.displayPlayhead.value, 1),
+        { playing: controller.playing.value, display: controller.displayPlayhead.value })
+
+      step(50)
+      check('06-13 编辑器时钟：本地帧时钟推进显示与模组样本',
+        closeTo(controller.displayPlayhead.value, 1.05)
+        && editorClock.syncs.some((time) => closeTo(time, 1.05)),
+        { display: controller.displayPlayhead.value, syncs: editorClock.syncs })
+
+      transport.setPlayback({ time: 9, playing: true })
+      step(16)
+      check('06-13 编辑器时钟：playback.state 不回写本地头或 playing',
+        controller.playing.value
+        && closeTo(controller.displayPlayhead.value, 1.066)
+        && closeTo(controller.session.value.playhead, 1),
+        {
+          playing: controller.playing.value,
+          display: controller.displayPlayhead.value,
+          committed: controller.session.value.playhead,
+        })
+
+      step(50)
+      check('06-13 编辑器时钟：既有会话消费者按节流快照看到时间',
+        closeTo(controller.displayPlayhead.value, 1.116)
+        && closeTo(controller.session.value.playhead, 1.116),
+        {
+          display: controller.displayPlayhead.value,
+          committed: controller.session.value.playhead,
+        })
+
+      const clipKey = service.clips()[0]?.clipKey
+      const pausesBeforeRevision = editorClock.pauses.length
+      const extended = clipKey === undefined
+        ? { ok: false }
+        : service.commit({ kind: 'clip.setDuration', clipKey, value: 6 })
+      check('06-13 编辑器时钟：成功热修订不中断全片播放',
+        extended.ok
+        && controller.playing.value
+        && editorClock.pauses.length === pausesBeforeRevision,
+        { extended, playing: controller.playing.value, pauses: editorClock.pauses })
+
+      step(5_000)
+      check('06-13 编辑器时钟：全片播放跟随最新有限终点且提交精确终点',
+        !controller.playing.value
+        && closeTo(controller.displayPlayhead.value, 6)
+        && closeTo(controller.session.value.playhead, 6)
+        && closeTo(editorClock.pauses.at(-1) ?? -1, 6)
+        && frames.size === 0,
+        {
+          playing: controller.playing.value,
+          display: controller.displayPlayhead.value,
+          pauses: editorClock.pauses,
+        })
+
+      editorClock.autoAckPlay = true
+      await controller.playFromPreview(1.5, 2)
+      step(600)
+      check('06-13 编辑器时钟：显式范围按事件 / 预览上限停止',
+        !controller.playing.value
+        && closeTo(controller.displayPlayhead.value, 2)
+        && closeTo(editorClock.pauses.at(-1) ?? -1, 2),
+        { display: controller.displayPlayhead.value, pauses: editorClock.pauses })
+
+      await controller.playFromPreview(1.5)
+      step(250)
+      controller.pause()
+      check('06-13 编辑器时钟：手动暂停精确提交本地时间',
+        !controller.playing.value
+        && closeTo(controller.displayPlayhead.value, 1.75)
+        && closeTo(controller.session.value.playhead, 1.75)
+        && closeTo(editorClock.pauses.at(-1) ?? -1, 1.75)
+        && frames.size === 0,
+        {
+          display: controller.displayPlayhead.value,
+          committed: controller.session.value.playhead,
+          pauses: editorClock.pauses,
+        })
+
+      controller.stop()
+      check('06-13 编辑器时钟：暂停后停止也归零并通知预览',
+        closeTo(controller.displayPlayhead.value, 0)
+        && closeTo(editorClock.pauses.at(-1) ?? -1, 0),
+        { display: controller.displayPlayhead.value, pauses: editorClock.pauses })
+
+      await controller.playFromPreview(1)
+      step(100)
+      controller.stop()
+      check('06-13 编辑器时钟：手动停止用 pause(0) 可靠收口',
+        !controller.playing.value
+        && closeTo(controller.session.value.playhead, 0)
+        && closeTo(editorClock.pauses.at(-1) ?? -1, 0)
+        && frames.size === 0,
+        { committed: controller.session.value.playhead, pauses: editorClock.pauses })
+
+      const playsBeforeEmpty = editorClock.plays.length
+      await controller.playFromPreview(8)
+      check('06-13 编辑器时钟：无有限内容直接停在显式起点并正常 resolve',
+        !controller.playing.value
+        && editorClock.plays.length === playsBeforeEmpty
+        && closeTo(controller.session.value.playhead, 8),
+        { plays: editorClock.plays, playhead: controller.session.value.playhead })
+
+      editorClock.autoAckPlay = false
+      const interrupted = controller.playFromPreview(0)
+      await settleScrub()
+      const pausesBeforeInterrupt = editorClock.pauses.length
+      controller.interruptEditorPlayback()
+      controller.interruptEditorPlayback()
+      check('06-13 编辑器时钟：中断只撤销本地意图且重复调用无副作用',
+        !controller.playing.value
+        && editorClock.pauses.length === pausesBeforeInterrupt
+        && frames.size === 0,
+        { pauses: editorClock.pauses, frames: frames.size })
+      editorClock.resolveNextPlay()
+      await interrupted
+      check('06-13 编辑器时钟：中断后的迟到 ACK 不重启本地播放',
+        !controller.playing.value && frames.size === 0,
+        { playing: controller.playing.value, frames: frames.size })
+    } finally {
+      harness.dispose()
+      check('06-13 编辑器时钟：销毁清理本地帧回调', frames.size === 0)
     }
   }
 

@@ -6,7 +6,7 @@
  * 手势全部在这一层做命中与提交：一次拖动只在松手时发一条命令；
  * 轨道头与工具栏只发意图，不直接改文档。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchPostEffect } from 'vue'
 import {
   hitTest,
   screenXToTime,
@@ -52,6 +52,7 @@ const AUTO_SCROLL_EDGE = 24
 const rootEl = ref<HTMLElement | null>(null)
 const scrollEl = ref<HTMLElement | null>(null)
 const renameInput = ref<HTMLInputElement | null>(null)
+const playheadEl = ref<HTMLElement | null>(null)
 
 const view = controller.view
 const session = controller.session
@@ -61,7 +62,8 @@ const displayRange = controller.displayRange
 const tracks = controller.visibleTracks
 const contentWidth = controller.contentWidth
 const scrollLeft = controller.scrollLeft
-const playhead = computed(() => session.value.playhead)
+const playhead = controller.displayPlayhead
+const rulerPlayback = { playhead }
 
 const addTrackOpen = ref(false)
 const scrollTop = ref(0)
@@ -74,6 +76,11 @@ const clipHeight = computed(() => (compact.value ? 28 : 40))
 const totalHeight = computed(() => tracks.value.length * rowHeight.value)
 const canvasHeight = computed(() => Math.max(totalHeight.value + 8, scrollViewportHeight.value))
 const playheadX = computed(() => playhead.value * pxPerSecond.value)
+watchPostEffect(() => {
+  if (playheadEl.value !== null) {
+    playheadEl.value.style.transform = `translateX(${playheadX.value}px)`
+  }
+})
 const hiddenTracks = computed(() =>
   controller.tracks.value
     .filter((track) => !controller.trackState(track.trackId).visible)
@@ -940,7 +947,7 @@ function buildClipMenu(track: TrackViewEntry, clipKey: string, time: number): vo
   const locked = controller.trackState(found.track.trackId).locked
   const infinite = clip.infinite || clip.duration < 0
   const referenced = clip.references > 0
-  const playheadIn = controller.session.value.playhead
+  const playheadIn = playhead.value
   const canSplitPlayhead =
     !locked &&
     !infinite &&
@@ -1600,7 +1607,7 @@ function trackColorOf(type: string): string {
         <TimelineRuler
           :scale="scale"
           :display-range="displayRange"
-          :playhead="playhead"
+          :playhead="rulerPlayback.playhead"
           :markers="controller.session.value.markers"
           :loop-start="view?.loopStart ?? null"
           :loop-end="view?.loopEnd ?? null"
@@ -1686,8 +1693,9 @@ function trackColorOf(type: string): string {
             />
 
             <div
+              ref="playheadEl"
               class="timeline-panel__playhead"
-              :style="{ left: `${playheadX}px`, height: `${canvasHeight}px` }"
+              :style="{ height: `${canvasHeight}px` }"
               aria-hidden="true"
             ></div>
 
@@ -1991,6 +1999,7 @@ function trackColorOf(type: string): string {
 .timeline-panel__playhead {
   position: absolute;
   top: 0;
+  left: 0;
   z-index: 20;
   width: 1px;
   pointer-events: none;

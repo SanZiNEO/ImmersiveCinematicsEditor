@@ -85,7 +85,7 @@ function canSplitPrimary(ctx: CommandContext): boolean {
   if (found.clip.infinite || found.clip.duration < 0 || found.clip.references > 0) {
     return false
   }
-  const time = controller.session.value.playhead
+  const time = controller.displayPlayhead.value
   return time > found.clip.start + 0.01 && time < found.clip.start + found.clip.duration - 0.01
 }
 
@@ -162,7 +162,7 @@ export const TIMELINE_COMMANDS: CommandContribution[] = [
       if (controller === null) {
         return
       }
-      controller.pasteAt(controller.session.value.playhead)
+      controller.pasteAt(controller.displayPlayhead.value)
     },
     enabled: (ctx) => safe(() => docOpen(ctx) && (controllerOf(ctx)?.canPaste.value ?? false)),
     keybinding: 'Mod+V',

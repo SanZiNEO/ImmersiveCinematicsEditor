@@ -99,6 +99,7 @@ import { WEBUI_MESSAGE } from '../host/webui/protocol.ts'
 import { PageRouterImpl } from '../shell/pageRouter.ts'
 import { focusElement } from '../shell/focusRegions.ts'
 import { BUILTIN_PLUGINS } from '../../plugins/builtin.ts'
+import { ensureTimelineController, peekTimelineController } from '../../plugins/core.timeline/state.ts'
 import { startSelectionPanelSync } from './SelectionPanelSync.ts'
 import type { PluginManifest } from '../api/contributions.ts'
 
@@ -299,14 +300,21 @@ export class WorkbenchApp {
     })
 
     // 文档 IO：文件走工作区，播放/预览走模组（游戏没运行就只读写文件）。
+    let previewSeekTime = 0
     const liveTransport: DocTransport & ValidationTransport = new WorkspaceDocTransport({
       workspace: this.host.workspace,
       files: this.host.files,
       preview: {
         documentSync: webUiTransport.documentSync,
         pushScript: (script, sync) => webUiTransport.pushScript(script, sync),
-        seek: (time) => webUiTransport.seek(time),
-        play: () => webUiTransport.playNow(),
+        seek: async (time) => {
+          peekTimelineController()?.interruptEditorPlayback()
+          await webUiTransport.seek(time)
+          previewSeekTime = time
+        },
+        play: () => webUiTransport.editorClock() === null
+          ? webUiTransport.playNow()
+          : ensureTimelineController(this.services).playFromPreview(previewSeekTime),
         validate: (doc) => webUiTransport.validate(doc),
       },
     })
@@ -639,9 +647,11 @@ export class WorkbenchApp {
       this.graph.invalidate('reconnect')
       if (connected) {
         void this.graph.refresh().catch(() => undefined)
-        void this.replayActiveDocument()
       }
       this.status.notify(connected ? '已连接游戏 WebUI' : '与游戏 WebUI 断开', connected ? 'info' : 'warning')
+    })
+    client.on(WEBUI_MESSAGE.helloAck, () => {
+      void this.replayActiveDocument()
     })
     client.on(WEBUI_MESSAGE.scriptGraphInvalidated, (data) => {
       if (typeof data !== 'object' || data === null) {
@@ -660,14 +670,15 @@ export class WorkbenchApp {
   }
 
   /**
-   * 连接建立后重推当前文档；断开前已暂停时只恢复位置，不误续播放。
+   * 握手后重推当前文档；编辑器时钟断线时已停止，重连仅恢复本地位置。
    */
   private async replayActiveDocument(): Promise<void> {
     const playback = this.transport?.playback() ?? { time: 0, playing: false }
+    const editorClock = this.transport?.editorClock() != null
     try {
       await this.documents.replayAfterReconnect({
-        resumePlaying: playback.playing,
-        time: playback.time,
+        resumePlaying: !editorClock && playback.playing,
+        time: editorClock ? this.documents.sessionView().playhead : playback.time,
       })
     } catch (error) {
       this.status.notify(

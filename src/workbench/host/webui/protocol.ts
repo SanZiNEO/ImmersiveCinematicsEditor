@@ -18,6 +18,7 @@ export const WEBUI_RECONNECT_BASE_MS = 1500
 export const WEBUI_RECONNECT_MAX_MS = 15000
 /** 连续失败达到此次数后停止自动重连，等待用户显式重试。 */
 export const WEBUI_RECONNECT_MAX_ATTEMPTS = 8
+export const WEBUI_EDITOR_CLOCK_CAPABILITY = 'editor.clock'
 
 /** 消息类型常量（服务端权威）。 */
 export const WEBUI_MESSAGE = {
@@ -39,6 +40,7 @@ export const WEBUI_MESSAGE = {
   editorPushScript: 'editor.pushScript',
   editorSeek: 'editor.seek',
   editorPlay: 'editor.play',
+  editorSyncTime: 'editor.syncTime',
   editorPause: 'editor.pause',
   editorStop: 'editor.stop',
   editorPreviewConfig: 'editor.previewConfig',
@@ -60,6 +62,7 @@ export interface WebUiEnvelope<T = unknown> {
 export interface HelloAck {
   version?: string
   schemaHash?: string
+  capabilities?: string[]
 }
 
 export interface ScriptListResult {

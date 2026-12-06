@@ -50,6 +50,7 @@ import {
   PLAYBACK_PHASE_TONE,
 } from '../../../features/camera/playback/model.ts'
 import type { PlaybackIssue, PlaybackReport, PlaybackState } from '../../../features/camera/playback/model.ts'
+import { ensureTimelineController } from '../../core.timeline/state.ts'
 
 const ctx = usePanelContext()
 const documents = ctx.services.require<DocumentService>(DOCUMENT_SERVICE)
@@ -572,10 +573,15 @@ function scheduleReceiptTimeout(): void {
   }, 2000)
 }
 
-/** 播放控制：只发消息，状态以回执为准。 */
-function play(): void {
+/** 回放检查和主时间轴共用同一个编辑器时钟。 */
+async function play(): Promise<void> {
   try {
-    previewService?.play()
+    if (previewService?.editorClock?.()) {
+      const timeline = ensureTimelineController(ctx.services)
+      await timeline.playFromPreview(timeline.displayPlayhead.value)
+    } else {
+      previewService?.play()
+    }
   } catch (error) {
     playback.value = controlErrored(playback.value, error instanceof Error ? error.message : String(error))
   }
@@ -583,7 +589,8 @@ function play(): void {
 
 function pause(): void {
   try {
-    previewService?.pause()
+    if (previewService?.editorClock?.()) ensureTimelineController(ctx.services).pause()
+    else previewService?.pause()
   } catch (error) {
     playback.value = controlErrored(playback.value, error instanceof Error ? error.message : String(error))
   }
@@ -591,7 +598,8 @@ function pause(): void {
 
 function stop(): void {
   try {
-    previewService?.stop()
+    if (previewService?.editorClock?.()) ensureTimelineController(ctx.services).stop()
+    else previewService?.stop()
   } catch (error) {
     playback.value = controlErrored(playback.value, error instanceof Error ? error.message : String(error))
   }
