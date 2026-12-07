@@ -24,8 +24,8 @@ body {
 }
 
 body {
-  background: var(--bg-app, #12141a);
-  color: var(--text, #e6e8ee);
+  background: var(--bg-app, #f3eee4);
+  color: var(--text, #2b2620);
   font-family: system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
   font-size: 13px;
   line-height: 1.45;

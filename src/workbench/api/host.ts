@@ -92,13 +92,19 @@ export interface ShellPort {
   openExternal(url: string): void
 }
 
-/** 主题宿主端口：只改原生 `themeSource` 与窗口底色。 */
+/** 主题宿主端口：只改原生 `themeSource` / 窗口底色，读启动缓存与真实系统外观。 */
 export interface ThemeHostPort {
-  setSource(appearance: ThemeAppearance): void
+  /** `system` = 跟随系统；否则按主题 appearance 固定原生 themeSource。 */
+  setSource(source: ThemeAppearance | 'system'): void
   setWindowBackground(color: string): void
   onSystemChange(listener: (state: SystemThemeState) => void): () => void
   /** 读启动缓存（防白闪）；无宿主实现时返回 `null`。 */
   initialTheme(): ThemeCache | null
+  /**
+   * 启动时真实系统外观快照（不受 manual 固定 `themeSource` 影响）。
+   * `system` 模式启动必须用它解析槽位，不能从已渲染主题的缓存外观推断。
+   */
+  initialSystemState(): SystemThemeState | null
 }
 
 /** 草稿摘要（不显示整份脚本正文）。 */

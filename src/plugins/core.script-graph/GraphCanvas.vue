@@ -223,7 +223,8 @@ const gridStyle = computed(() => {
   const step = 26 * scale
   const tx = state.view.tx
   const ty = state.view.ty
-  const dot = 'color-mix(in srgb, var(--border) 90%, transparent)'
+  // 点阵取 border-strong 的半透明混合：深色主题下保持克制，米白浅色主题下也看得清。
+  const dot = 'color-mix(in srgb, var(--border-strong) 52%, transparent)'
   return {
     backgroundImage: `radial-gradient(${dot} 1px, transparent 1px)`,
     backgroundSize: `${step}px ${step}px`,
@@ -1152,7 +1153,8 @@ onBeforeUnmount(() => {
 }
 .graph-edge {
   fill: none;
-  stroke: var(--border-strong);
+  /* 与 muted 箭头同色：浅色画布上 1.2px 细线也能辨认，同时仍弱于上下游关系色。 */
+  stroke: var(--text-muted);
   stroke-width: 1.2;
   stroke-linecap: round;
   pointer-events: none;
@@ -1174,6 +1176,12 @@ onBeforeUnmount(() => {
   cursor: help;
 }
 .graph-edge-group--dim { opacity: 0.35; }
+/* 悬停连线时加粗提亮：浅色背景上也能看出当前命中哪一条（点击/提示行为不变）。 */
+.graph-edge-group:hover .graph-edge { stroke-width: 2; }
+.graph-edge-group:hover .graph-edge--up,
+.graph-edge-group:hover .graph-edge--down { stroke-width: 2.8; }
+.graph-edge-group:hover .graph-edge--cross { opacity: 0.95; }
+.graph-edge-group--dim:hover { opacity: 0.7; }
 .graph-edge-label {
   fill: var(--error);
   font-size: 10px;
@@ -1244,7 +1252,13 @@ onBeforeUnmount(() => {
   gap: 2px;
   pointer-events: none;
 }
-.graph-help, .graph-legend { margin: 0; color: var(--text-muted); font-size: 10.5px; }
+.graph-help, .graph-legend {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  /* 提示文字直接压在点阵上，用画布底色做一层柔和描边保证浅色背景可读。 */
+  text-shadow: 0 1px 2px var(--bg-app);
+}
 .graph-help { color: var(--text-secondary); }
 .legend-error { color: var(--error); }
 .graph-badges {

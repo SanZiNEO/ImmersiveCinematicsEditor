@@ -6,8 +6,19 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 const PLATFORM = ['win32', 'darwin', 'linux'].includes(process.platform) ? process.platform : 'linux'
 
-/** 启动主题缓存：同步读一次，首屏应用 token 后再显示窗口（防白闪）。 */
-const initialTheme = ipcRenderer.sendSync('theme:initial')
+/**
+ * 启动主题缓存 + 真实系统外观：同步读一次，首屏应用 token 后再显示窗口（防白闪）。
+ * `system` 是主进程在 system 模式下跟踪的真实值，供 renderer 的 system 模式启动解析。
+ */
+const initialThemePayload = ipcRenderer.sendSync('theme:initial')
+const initialTheme =
+  initialThemePayload !== null && typeof initialThemePayload === 'object'
+    ? initialThemePayload.cache
+    : null
+const initialSystemTheme =
+  initialThemePayload !== null && typeof initialThemePayload === 'object'
+    ? initialThemePayload.system
+    : null
 
 function subscribe(channel, listener) {
   const wrapped = (_event, payload) => listener(payload)
@@ -115,10 +126,11 @@ const workbench = {
   },
 
   theme: {
-    setSource: (appearance) => ipcRenderer.send('theme:set-source', appearance),
+    setSource: (source) => ipcRenderer.send('theme:set-source', source),
     setWindowBackground: (color) => ipcRenderer.send('theme:set-background', color),
     onSystemChange: (listener) => subscribe('theme:system-changed', listener),
     initialTheme: () => initialTheme,
+    initialSystemState: () => initialSystemTheme,
   },
 
   drafts: {

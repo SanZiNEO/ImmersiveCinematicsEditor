@@ -121,23 +121,46 @@ class BrowserShell implements ShellPort {
 }
 
 class BrowserTheme implements ThemeHostPort {
-  private source: ThemeAppearance = 'dark'
+  private source: ThemeAppearance | 'system' = 'system'
   private background = ''
 
-  setSource(appearance: ThemeAppearance): void {
-    this.source = appearance
+  setSource(source: ThemeAppearance | 'system'): void {
+    this.source = source
   }
 
   setWindowBackground(color: string): void {
     this.background = color
   }
 
-  onSystemChange(_listener: (state: SystemThemeState) => void): () => void {
-    return () => undefined
+  onSystemChange(listener: (state: SystemThemeState) => void): () => void {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return () => undefined
+    }
+    const dark = window.matchMedia('(prefers-color-scheme: dark)')
+    const contrast = window.matchMedia('(forced-colors: active)')
+    const notify = (): void => {
+      listener({ dark: dark.matches, highContrast: contrast.matches })
+    }
+    dark.addEventListener('change', notify)
+    contrast.addEventListener('change', notify)
+    return () => {
+      dark.removeEventListener('change', notify)
+      contrast.removeEventListener('change', notify)
+    }
   }
 
   initialTheme(): ThemeCache | null {
     return null
+  }
+
+  initialSystemState(): SystemThemeState | null {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return null
+    }
+    return {
+      dark: window.matchMedia('(prefers-color-scheme: dark)').matches,
+      highContrast: window.matchMedia('(forced-colors: active)').matches,
+    }
   }
 }
 

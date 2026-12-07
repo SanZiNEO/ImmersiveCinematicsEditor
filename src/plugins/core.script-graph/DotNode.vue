@@ -246,19 +246,22 @@ defineExpose({ focus })
   box-shadow: 0 1px 3px var(--shadow);
   pointer-events: none;
 }
-.node-dot--selected .node-dot__circle {
-  border-color: var(--selection-outline);
-  background: var(--bg-raised);
-  box-shadow: 0 0 0 2px var(--selection-outline);
-}
 .node-dot--up .node-dot__circle { border-color: var(--c1); }
 .node-dot--down .node-dot__circle { border-color: var(--c2); }
 .node-dot--dim { opacity: 0.35; }
-.node-dot--invalid .node-dot__circle { border-color: var(--error); }
 .node-dot--isolated { opacity: 0.72; }
-.node-dot--hovered .node-dot__circle { background: var(--bg-hover); }
+/* 悬停/锚点必须有可见描边：浅色主题里只换背景会让圆点融进画布。 */
+.node-dot--hovered .node-dot__circle { border-color: var(--accent); background: var(--bg-hover); }
 .node-dot--dim.node-dot--hovered { opacity: 0.6; }
-.node-dot--anchor .node-dot__circle { background: var(--bg-raised); }
+.node-dot--anchor .node-dot__circle { border-color: var(--accent); background: var(--bg-raised); }
+/* 选中放在关系色之后：圆点描边压过上下游关系色。 */
+.node-dot--selected .node-dot__circle {
+  border-color: var(--selection-outline);
+  background: var(--bg-selected);
+  box-shadow: 0 0 0 2px var(--selection-outline);
+}
+/* 无效描边最后生效：hover/anchor/selected 组合都保留 --error，只让出背景与选中外圈。 */
+.node-dot--invalid .node-dot__circle { border-color: var(--error); }
 .node-dot__badge {
   position: absolute;
   /* 挂在命中框右上角外侧，避免压住圆点本体。 */

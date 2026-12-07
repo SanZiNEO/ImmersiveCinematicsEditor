@@ -45,10 +45,10 @@ const OPTIONAL_KEYS: Readonly<Record<string, true>> = Object.fromEntries(
   OPTIONAL_THEME_TOKENS.map((token) => [token, true]),
 )
 
-/** 主题偏好默认值。 */
+/** 主题偏好默认值：首次启动使用既有浅色主题（米白调色）。 */
 export const DEFAULT_THEME_PREFERENCE: ThemePreference = {
   mode: 'manual',
-  themeId: BUILTIN_THEME_IDS.dark,
+  themeId: BUILTIN_THEME_IDS.light,
   system: {
     lightThemeId: BUILTIN_THEME_IDS.light,
     darkThemeId: BUILTIN_THEME_IDS.dark,

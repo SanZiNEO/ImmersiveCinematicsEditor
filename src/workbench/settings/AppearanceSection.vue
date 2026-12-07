@@ -10,6 +10,7 @@ import { computed, onScopeDispose, ref } from 'vue'
 import type { ThemeAppearance, ThemeSummary } from '../api/theme.ts'
 import type { Density } from '../api/preferences.ts'
 import { FILE_DIALOG_PORT, PREFERENCES_SERVICE } from '../api/tokens.ts'
+import { DEFAULT_THEME_PREFERENCE } from '../preferences/defaults.ts'
 import type { FileDialogPort } from '../api/host.ts'
 import type { PreferencesApi } from '../api/preferences.ts'
 import { useI18n, usePreferences, useServices, useStatus, useThemeController, useThemeRegistry } from '../shell/useWorkbench.ts'
@@ -132,7 +133,7 @@ function setDensity(next: Density): void {
 
 function resetAppearance(): void {
   controller.setMode('manual')
-  controller.setTheme('workbench.dark-default')
+  controller.setTheme(DEFAULT_THEME_PREFERENCE.themeId)
   controller.resetOverrides()
   preferenceFile().setSection('density', 'comfortable')
   void preferenceFile().flush()

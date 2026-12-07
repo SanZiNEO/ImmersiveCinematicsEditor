@@ -405,16 +405,14 @@ export class WorkbenchApp {
       this.diagnostics.report({ severity: 'warning', source: 'preferences', message: issue })
     }
 
-    const cached = this.themes.get(this.preferences.get().theme.themeId)
-    if (cached !== undefined) {
-      this.themeService.apply(cached.id)
-    } else {
-      this.themeService.apply(this.preferences.get().theme.themeId)
-    }
+    // 主题水合必须在偏好加载之后：manual 保留保存的主题，system 继续跟随系统。
+    this.themeService.start()
 
     // 先激活插件再建默认布局：默认树按「已注册面板」生成（04-02），
     // 反过来的话首启会是空布局（面板注册表还没填）。
     await this.startPlugins()
+    // 插件激活期间新注册的主题已由注册表订阅恢复；仍未注册的启动偏好在这里按真实缺失收尾。
+    this.themeService.settleStartup()
     const restoredLayout = await this.loadLayout()
     this.layout.pruneLegacyDocumentPanels()
     this.layout.migrateDocumentDrawer()

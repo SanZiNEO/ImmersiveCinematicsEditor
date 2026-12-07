@@ -77,8 +77,12 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
   private readonly unsubscribeSystem: () => void
   private readonly unsubscribeRegistry: () => void
   private systemState: SystemThemeState
+  /** 是否已收到运行期系统事件；收到后启动水合不再用 preload 的旧快照覆盖它。 */
+  private systemStateFresh = false
   private applied: AppliedTheme
   private appliedVarNames: string[] = []
+  /** 启动时偏好指向但尚未注册的主题；插件激活完成后仍未注册则视为真实缺失。 */
+  private pendingPreferredThemeId: string | null = null
 
   constructor(options: ThemeServiceOptions) {
     this.registry = options.registry
@@ -86,16 +90,7 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
     this.preferences = options.preferences
     this.diagnostics = options.diagnostics
 
-    let cached: ThemeCache | null = null
-    try {
-      cached = this.host.initialTheme()
-    } catch {
-      cached = null
-    }
-    this.systemState =
-      cached === null
-        ? { dark: true, highContrast: false }
-        : { dark: cached.appearance !== 'light', highContrast: cached.appearance === 'high-contrast' }
+    this.systemState = this.readHostSystemState()
     this.applied = this.initialApplied()
 
     try {
@@ -131,6 +126,64 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
     }
   }
 
+  /**
+   * 启动水合：偏好加载完成后解析当前选择并写文档。
+   * manual 保留保存的主题，system 继续按系统槽位解析；不改写持久模式。
+   */
+  start(): ThemeDefinition {
+    // 系统模式必须用宿主在覆盖 themeSource 之前读到的真实外观，不能从已渲染主题推断；
+    // 若启动期间已收到运行期事件，以更新的真实系统状态为准。
+    if (!this.systemStateFresh) {
+      this.systemState = this.readHostSystemState()
+    }
+    const pref = this.themePreference()
+    const applied = this.initialApplied()
+    this.applied = applied
+    const preferredId = this.preferredThemeId(pref)
+    this.pendingPreferredThemeId =
+      this.registry.get(preferredId) === undefined ? preferredId : null
+    this.applyToLiveDocument()
+    // system 保持原生跟随系统；只有 manual 才把 themeSource 固定到主题 appearance。
+    this.host.setSource(pref.mode === 'system' ? 'system' : applied.theme.appearance)
+    this.host.setWindowBackground(applied.tokens['bg-app'])
+    this.emit(applied.theme)
+    // 偏好主题只是尚未注册（插件稍后激活）时，保留原 cache，避免把首帧缓存永久覆盖成回退主题。
+    if (this.pendingPreferredThemeId === null) {
+      this.persistTheme({ ...pref, themeCache: this.cacheOf(applied) })
+    }
+    return applied.theme
+  }
+
+  /**
+   * 插件激活完成后调用：启动时未注册的偏好主题若仍不存在，按真实缺失回退并刷新缓存；
+   * 激活期间已注册的主题由注册表订阅恢复，不在这里重复应用。
+   */
+  settleStartup(): void {
+    const pendingId = this.pendingPreferredThemeId
+    if (pendingId === null) {
+      return
+    }
+    this.pendingPreferredThemeId = null
+    const pref = this.themePreference()
+    if (this.preferredThemeId(pref) !== pendingId) {
+      return
+    }
+    const theme = this.registry.get(pendingId)
+    const slotMatches = pref.mode === 'manual' || this.slotThemeId(pref, this.systemState) === pendingId
+    if (theme !== undefined && slotMatches) {
+      const next = this.tryActivate(theme, pref.overrides, pref.mode)
+      if (next !== null) {
+        this.persistTheme({ ...pref, themeCache: this.cacheOf(next) })
+      }
+      return
+    }
+    this.report(
+      'warning',
+      `保存的主题不存在或与当前系统槽位不匹配：${pendingId}，已回退到 ${this.applied.theme.id}`,
+    )
+    this.persistTheme({ ...pref, themeCache: this.cacheOf(this.applied) })
+  }
+
   /** 应用一个具体主题；成功后切到 manual 并写缓存。失败保留原主题并诊断。 */
   apply(themeId: string): ThemeDefinition {
     const theme = this.registry.get(themeId)
@@ -139,10 +192,11 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
       return this.applied.theme
     }
     const pref = this.themePreference()
-    const next = this.tryActivate(theme, pref.overrides)
+    const next = this.tryActivate(theme, pref.overrides, 'manual')
     if (next === null) {
       return this.applied.theme
     }
+    this.pendingPreferredThemeId = null
     this.persistTheme({
       ...pref,
       mode: 'manual',
@@ -176,7 +230,7 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
         this.report('error', '跟随系统：槽位主题缺失')
         return
       }
-      const next = this.tryActivate(theme, pref.overrides)
+      const next = this.tryActivate(theme, pref.overrides, 'system')
       if (next === null) {
         return
       }
@@ -188,7 +242,7 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
       this.report('error', `手选主题不存在：${pref.themeId}`)
       return
     }
-    const next = this.tryActivate(theme, pref.overrides)
+    const next = this.tryActivate(theme, pref.overrides, 'manual')
     if (next === null) {
       return
     }
@@ -262,7 +316,7 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
     } else {
       overrides[token] = value.trim()
     }
-    const next = this.tryActivate(this.applied.theme, overrides)
+    const next = this.tryActivate(this.applied.theme, overrides, pref.mode)
     if (next === null) {
       return false
     }
@@ -273,7 +327,7 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
   /** 清空全部 token 覆盖。 */
   resetOverrides(): void {
     const pref = this.themePreference()
-    const next = this.tryActivate(this.applied.theme, {})
+    const next = this.tryActivate(this.applied.theme, {}, pref.mode)
     if (next === null) {
       return
     }
@@ -282,6 +336,7 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
 
   /** 接收系统外观事件；manual 模式下只记录状态，不覆盖手选主题。 */
   applySystemState(state: SystemThemeState): void {
+    this.systemStateFresh = true
     this.systemState = { dark: state.dark, highContrast: state.highContrast }
     const pref = this.themePreference()
     if (pref.mode !== 'system') {
@@ -292,15 +347,18 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
       this.report('error', '跟随系统：槽位主题缺失，保留当前主题')
       return
     }
-    const next = this.tryActivate(theme, pref.overrides)
+    const next = this.tryActivate(theme, pref.overrides, 'system')
     if (next === null) {
       return
     }
     this.persistTheme({ ...pref, themeCache: this.cacheOf(next) })
   }
 
-  /** 注册表变化：活动主题被移除时回退到同 appearance 的内置主题并提示。 */
+  /** 注册表变化：先恢复启动时暂缺的偏好主题，再处理活动主题被移除的回退。 */
   private handleRegistryChange(): void {
+    if (this.recoverPendingTheme()) {
+      return
+    }
     const removedId = this.applied.theme.id
     if (this.registry.get(removedId) !== undefined) {
       return
@@ -312,13 +370,40 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
       return
     }
     const pref = this.themePreference()
-    const next = this.tryActivate(fallback, pref.overrides)
+    const next = this.tryActivate(fallback, pref.overrides, pref.mode)
     if (next === null) {
       return
     }
     const themeId = pref.mode === 'manual' && pref.themeId === removedId ? fallbackId : pref.themeId
     this.persistTheme({ ...pref, themeId, themeCache: this.cacheOf(next) })
     this.report('warning', `活动主题 ${removedId} 已移除，回退到 ${fallbackId}`)
+  }
+
+  /** 启动时暂缺的偏好主题出现后立即恢复；偏好已改指向别处则放弃等待。 */
+  private recoverPendingTheme(): boolean {
+    const pendingId = this.pendingPreferredThemeId
+    if (pendingId === null) {
+      return false
+    }
+    const pref = this.themePreference()
+    if (this.preferredThemeId(pref) !== pendingId) {
+      this.pendingPreferredThemeId = null
+      return false
+    }
+    const theme = this.registry.get(pendingId)
+    if (theme === undefined) {
+      return false
+    }
+    if (pref.mode === 'system' && this.slotThemeId(pref, this.systemState) !== pendingId) {
+      return false
+    }
+    this.pendingPreferredThemeId = null
+    const next = this.tryActivate(theme, pref.overrides, pref.mode)
+    if (next === null) {
+      return false
+    }
+    this.persistTheme({ ...pref, themeCache: this.cacheOf(next) })
+    return true
   }
 
   /** 唯一的 DOM 写入点：写根变量、data-theme-* 与 color-scheme。 */
@@ -383,6 +468,14 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
         return applied
       }
     }
+    // 首启 / 保存的主题失效：优先回默认浅色主题，再退回其余内置主题。
+    const defaultTheme = this.registry.get(BUILTIN_THEME_IDS.light)
+    if (defaultTheme !== undefined) {
+      const applied = this.tryBuild(defaultTheme, pref.overrides)
+      if (applied !== null) {
+        return applied
+      }
+    }
     for (const theme of BUILTIN_THEMES) {
       const applied = this.tryBuild(theme, {})
       if (applied !== null) {
@@ -409,7 +502,7 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
   private defaultThemePreference(): ThemePreference {
     return {
       mode: 'manual',
-      themeId: BUILTIN_THEME_IDS.dark,
+      themeId: BUILTIN_THEME_IDS.light,
       system: {
         lightThemeId: BUILTIN_THEME_IDS.light,
         darkThemeId: BUILTIN_THEME_IDS.dark,
@@ -419,18 +512,54 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
     }
   }
 
+  /** 偏好当前指向的主题 ID（system 模式按真实系统外观取槽位；可能尚未注册）。 */
+  private preferredThemeId(pref: ThemePreference): string {
+    if (pref.mode === 'manual') {
+      return pref.themeId
+    }
+    return this.configuredSystemThemeId(pref, this.systemState)
+  }
+
+  /** 系统槽位里配置的原始主题 ID；高对比槽位缺省时用内置高对比主题。 */
+  private configuredSystemThemeId(pref: ThemePreference, state: SystemThemeState): string {
+    if (state.highContrast) {
+      return pref.system.highContrastThemeId ?? BUILTIN_THEME_IDS['high-contrast']
+    }
+    return state.dark ? pref.system.darkThemeId : pref.system.lightThemeId
+  }
+
   private slotThemeId(pref: ThemePreference, state: SystemThemeState): string {
     if (state.highContrast) {
-      const configured = pref.system.highContrastThemeId
-      const theme = configured === undefined ? undefined : this.registry.get(configured)
+      const configured = this.configuredSystemThemeId(pref, state)
+      const theme = this.registry.get(configured)
       return theme?.appearance === 'high-contrast'
         ? theme.id
         : BUILTIN_THEME_IDS['high-contrast']
     }
     const expected: ThemeAppearance = state.dark ? 'dark' : 'light'
-    const configured = state.dark ? pref.system.darkThemeId : pref.system.lightThemeId
+    const configured = this.configuredSystemThemeId(pref, state)
     const theme = this.registry.get(configured)
     return theme?.appearance === expected ? theme.id : BUILTIN_THEME_IDS[expected]
+  }
+
+  /** 只信宿主在 themeSource 被覆盖前读到的系统状态；跨进程数据先窄化。 */
+  private readHostSystemState(): SystemThemeState {
+    try {
+      const state = this.host.initialSystemState()
+      if (
+        state !== null &&
+        typeof state.dark === 'boolean' &&
+        typeof state.highContrast === 'boolean'
+      ) {
+        return { dark: state.dark, highContrast: state.highContrast }
+      }
+    } catch (error) {
+      this.report(
+        'warning',
+        `读取系统外观失败：${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    return { dark: false, highContrast: false }
   }
 
   private tryBuild(theme: ThemeDefinition, overrides: Record<string, string>): AppliedTheme | null {
@@ -485,21 +614,25 @@ export class ThemeService implements ThemeApi, ThemeControllerPort {
   private tryActivate(
     theme: ThemeDefinition,
     overrides: Record<string, string>,
+    mode: 'manual' | 'system' = this.themePreference().mode,
   ): AppliedTheme | null {
     const previous = this.applied
+    const source = (appearance: ThemeAppearance): ThemeAppearance | 'system' =>
+      mode === 'system' ? 'system' : appearance
     try {
       const next = this.buildApplied(theme, overrides)
       this.applied = next
       this.applyToLiveDocument()
-      this.host.setSource(next.theme.appearance)
+      this.host.setSource(source(next.theme.appearance))
       this.host.setWindowBackground(next.tokens['bg-app'])
       this.emit(next.theme)
       return next
     } catch (error) {
       this.applied = previous
+      const rollbackMode = this.themePreference().mode
       try {
         this.applyToLiveDocument()
-        this.host.setSource(previous.theme.appearance)
+        this.host.setSource(rollbackMode === 'system' ? 'system' : previous.theme.appearance)
         this.host.setWindowBackground(previous.tokens['bg-app'])
       } catch {
         // 回滚写 DOM 失败无法再补救；下面统一记一条应用失败诊断。

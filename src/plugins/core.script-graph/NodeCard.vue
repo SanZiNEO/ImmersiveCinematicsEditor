@@ -226,17 +226,21 @@ defineExpose({ focus })
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
-.node-card--selected {
-  border-color: var(--selection-outline);
-  box-shadow: 0 0 0 2px var(--selection-outline);
-}
 .node-card--up { border-color: var(--c1); }
 .node-card--down { border-color: var(--c2); }
 .node-card--dim { opacity: 0.35; }
 .node-card--invalid { border-left-color: var(--error); }
 .node-card--isolated { opacity: 0.72; }
-.node-card--hovered { background: var(--bg-raised); }
+/* 悬停用 bg-hover：部分浅色主题的 bg-raised 与 bg-panel 相同，单靠它区分不出来。 */
+.node-card--hovered { background: var(--bg-hover); }
 .node-card--dim.node-card--hovered { opacity: 0.6; }
+/* 选中放在关系色之后：底色用 bg-selected，外圈用 selection-outline，浅色主题也醒目。 */
+.node-card--selected {
+  border-color: var(--selection-outline);
+  background: var(--bg-selected);
+  box-shadow: 0 0 0 2px var(--selection-outline);
+}
+.node-card--selected.node-card--invalid { border-left-color: var(--error); }
 .node-card__head {
   display: flex;
   align-items: center;

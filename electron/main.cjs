@@ -46,9 +46,9 @@ const SCHEMA_IMPORT_ERRORS = Object.freeze({
   unavailable: 'unavailable',
 })
 
-// 启动底色兜底（preferences.json 没有 themeCache 时）。
-const DEFAULT_BACKGROUND = '#151519'
-const DEFAULT_SYMBOL_COLOR = '#e6e6e6'
+// 启动底色兜底（preferences.json 没有 themeCache 时）：与默认浅色主题一致。
+const DEFAULT_BACKGROUND = '#f3eee4'
+const DEFAULT_SYMBOL_COLOR = '#2b2620'
 
 const CSP = [
   "default-src 'self'",
@@ -79,6 +79,10 @@ let closeConfirmed = false
 let quitRequested = false
 let lastMenuState = []
 let lastWindowBackground = DEFAULT_BACKGROUND
+// 真实系统外观：themeSource 被 manual 主题固定后 shouldUseDarkColors 不再反映 OS，
+// 单独记录最后一次 system 模式下的值，供启动/reload 时 system 模式解析。
+// app ready 后（registerIpcHandlers）初始化，避免在 ready 前触碰 nativeTheme。
+let realSystemState = null
 let windowStateAdapter = null
 /** 03：更新实例（registerIpcHandlers 里创建，whenReady 里 start）。 */
 let updater = null
@@ -1222,6 +1226,14 @@ function sendToMain(channel, payload) {
   }
 }
 
+/** 读取当前真实系统外观；仅当 nativeTheme.themeSource === 'system' 时代表 OS 值。 */
+function readRealSystemState() {
+  return {
+    dark: nativeTheme.shouldUseDarkColors,
+    highContrast: nativeTheme.shouldUseHighContrastColors,
+  }
+}
+
 function onMain(channel, handler) {
   ipcMain.on(channel, (event, ...args) => {
     if (!isMainSender(event)) return
@@ -1570,6 +1582,11 @@ function createWindow() {
 // ── IPC 注册 ────────────────────────────────────────────────
 
 function registerIpcHandlers() {
+  // 在 renderer 覆盖 themeSource 前记录真实系统外观。
+  realSystemState = readRealSystemState()
+  // nativeTheme 赋值可能同步触发 updated；此标记内由 theme:set-source 统一回写，
+  // 避免同一次切换向 renderer 发送两遍导致可见的重复应用。
+  let applyingThemeSource = false
   // WebUI 握手 token：异步读文件（游戏重启会轮换 token，每次连接/重连前由渲染层重新取）。
   ipcMain.handle('webui:token', async (event) => {
     if (!isMainSender(event)) return ''
@@ -1596,12 +1613,21 @@ function registerIpcHandlers() {
   handleMain('updates:check', () => updater.check())
   handleMain('updates:install', () => requestInstallFromRenderer())
 
-  // 启动主题缓存：**这是全主进程唯一保留的同步 IPC**。
+  // 启动主题缓存 + 真实系统外观：**这是全主进程唯一保留的同步 IPC**。
   // 理由（04-09 合同）：preload 在页面脚本执行前同步取一次主题缓存，
-  // 让首屏底色在窗口显示前就应用上，避免白闪；只读一个小 JSON 文件，仅启动一次，
+  // 让首屏底色在窗口显示前就应用上，避免白闪；同时带一份尚未被 themeSource
+  // 覆盖的真实系统外观，供 system 模式启动解析。只读一个小 JSON 文件，仅启动一次，
   // 不落在任何频繁调用的热路径上。除这里之外，其余文件读写一律走 `fs.promises` 异步版本。
   ipcMain.on('theme:initial', (event) => {
-    event.returnValue = isMainSender(event) ? readThemeCache() : null
+    if (!isMainSender(event)) {
+      event.returnValue = null
+      return
+    }
+    event.returnValue = {
+      cache: readThemeCache(),
+      // 取 system 模式下跟踪的真实值：不被 manual 主题固定的 themeSource 污染。
+      system: { ...realSystemState },
+    }
   })
 
   onMain('window:minimize', () => {
@@ -1644,10 +1670,26 @@ function registerIpcHandlers() {
   })
 
   // ── 主题 ────────────────────────────────────────────────
-  onMain('theme:set-source', (appearance) => {
-    if (!APPEARANCES.has(appearance)) return
-    // Electron 只有 system/light/dark；高对比度交给系统设置，不强行覆盖。
-    nativeTheme.themeSource = appearance === 'high-contrast' ? 'system' : appearance
+  onMain('theme:set-source', (source) => {
+    if (source !== 'system' && !APPEARANCES.has(source)) return
+    // Electron 只有 system/light/dark；高对比度与跟随系统都交给系统设置，不强行覆盖。
+    const next = source === 'high-contrast' ? 'system' : source
+    const followsSystem = next === 'system'
+    if (followsSystem && nativeTheme.themeSource === 'system') {
+      // 已在跟随系统：renderer 应用系统主题时会再次下发，回推会形成 应用→host→应用 环路。
+      return
+    }
+    applyingThemeSource = true
+    try {
+      nativeTheme.themeSource = next
+    } finally {
+      applyingThemeSource = false
+    }
+    if (!followsSystem) return
+    // 从固定外观切回 system 时显式重读真实系统值：即使强制外观与真实外观相同、
+    // nativeTheme 不再发 updated，renderer 也需要当前值重新解析系统槽位。
+    realSystemState = readRealSystemState()
+    sendToMain('theme:system-changed', { ...realSystemState })
   })
 
   onMain('theme:set-background', (color) => {
@@ -2081,10 +2123,13 @@ function registerIpcHandlers() {
 
   // ── 系统主题变化（nativeTheme → renderer） ────────────────
   nativeTheme.on('updated', () => {
-    sendToMain('theme:system-changed', {
-      dark: nativeTheme.shouldUseDarkColors,
-      highContrast: nativeTheme.shouldUseHighContrastColors,
-    })
+    // set-source 内的同步 updated 由该处理函数统一回写，跳过以免重复发送。
+    if (applyingThemeSource) return
+    // 只有 system 模式下 shouldUseDarkColors 才跟随 OS；manual 固定时保留真实系统值。
+    if (nativeTheme.themeSource === 'system') {
+      realSystemState = readRealSystemState()
+    }
+    sendToMain('theme:system-changed', { ...realSystemState })
   })
 }
 

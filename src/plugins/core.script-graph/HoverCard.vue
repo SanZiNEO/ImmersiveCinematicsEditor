@@ -310,7 +310,7 @@ function fallbackTypeLabel(trigger: GraphTrigger): string {
   background: var(--bg-raised);
   padding: 6px 8px;
 }
-.hover-trigger--selected { border-color: var(--focus); }
+.hover-trigger--selected { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
 .hover-trigger--fallback { background: transparent; }
 
 .hover-trigger__head {
@@ -327,7 +327,7 @@ function fallbackTypeLabel(trigger: GraphTrigger): string {
   cursor: pointer;
   font: inherit;
 }
-.hover-trigger__head:hover { color: var(--text-secondary); }
+.hover-trigger__head:hover { color: var(--accent); }
 .hover-trigger__head:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 .hover-trigger__label { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
 .hover-trigger__identity { color: var(--text-muted); font-size: 10.5px; overflow-wrap: anywhere; }

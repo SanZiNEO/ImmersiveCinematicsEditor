@@ -658,6 +658,7 @@ async function main(): Promise<void> {
         setWindowBackground: () => undefined,
         onSystemChange: () => () => undefined,
         initialTheme: () => null,
+        initialSystemState: () => null,
       },
       preferences,
       diagnostics,
