@@ -908,19 +908,23 @@ function windowEnd(clip: JsonObject): number {
 }
 
 /**
- * 派生有限内容末端 / 无限性（`CinematicScript` 同口径）：
+ * 从脚本根计算有限内容末端 / 无限性（`CinematicScript` 同口径）：
  * - 宏观循环无限（`macro_loop && macro_loop_count < 0`）→ 无限；
  * - 任一内联 / 独立片段永不结束 → 无限；
  * - 否则末端 = 内联片段展开末端最大值（独立片段无默认放置，不计入）。
+ *
+ * 纯函数；预览 v2 用**实际成功推送**的 payload 调它一次得到本轮范围，不复制时长规则。
  */
-function deriveContent(doc: ScriptDoc): { contentEnd: number | null; infinite: boolean } {
-  const macroLoop = doc.meta.macro_loop === true
-  const macroCount = typeof doc.meta.macro_loop_count === 'number' ? doc.meta.macro_loop_count : -1
+export function contentExtentOf(root: JsonObject): { contentEnd: number | null; infinite: boolean } {
+  const meta = isJsonObject(root.meta) ? root.meta : {}
+  const macroLoop = meta.macro_loop === true
+  const macroCount = typeof meta.macro_loop_count === 'number' ? meta.macro_loop_count : -1
   if (macroLoop && macroCount < 0) {
     return { contentEnd: null, infinite: true }
   }
 
-  const tracks = doc.timeline.tracks
+  const timeline = isJsonObject(root.timeline) ? root.timeline : {}
+  const tracks = timeline.tracks
   let end = 0
   if (Array.isArray(tracks)) {
     for (const track of tracks) {
@@ -939,7 +943,7 @@ function deriveContent(doc: ScriptDoc): { contentEnd: number | null; infinite: b
     }
   }
 
-  const standalone = doc.root.clips
+  const standalone = root.clips
   if (Array.isArray(standalone)) {
     for (const clip of standalone) {
       if (isJsonObject(clip) && isEffectivelyInfinite(clip)) {
@@ -949,4 +953,9 @@ function deriveContent(doc: ScriptDoc): { contentEnd: number | null; infinite: b
   }
 
   return { contentEnd: end, infinite: false }
+}
+
+/** 文档派生的内容范围；与推送 payload 走同一纯计算。 */
+function deriveContent(doc: ScriptDoc): { contentEnd: number | null; infinite: boolean } {
+  return contentExtentOf(doc.root)
 }

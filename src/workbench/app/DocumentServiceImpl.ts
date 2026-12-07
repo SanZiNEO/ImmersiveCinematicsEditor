@@ -8,7 +8,7 @@
  */
 import type { CatalogIndex } from '../../core/schema/index.ts'
 import { DocIo } from '../../core/doc/io.ts'
-import type { DocTransport, OpenResult, SaveResult } from '../../core/doc/io.ts'
+import type { DocTransport, OpenResult, PreviewScriptSnapshot, SaveResult } from '../../core/doc/io.ts'
 import { collectClipReferences, liveClipKeys } from '../../core/doc/identity.ts'
 import type { ClipRegistry } from '../../core/doc/identity.ts'
 import { cloneJson, isJsonObject } from '../../core/doc/json.ts'
@@ -675,12 +675,34 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
     if (!this.io.hasDocument()) {
       return
     }
+    // 重推前固定文档身份：推送已换到新文档时旧重连时刻不得作用于新文档。
+    const documentId = this.io.currentDocumentId()
+    if (documentId === null) {
+      return
+    }
     const pushed = await this.io.push({ force: true, mode: 'replace' })
+    // 重推期间已换文档：旧连接时刻不再适用于新文档，也不回报为旧文档的失败。
+    if (this.io.currentDocumentId() !== documentId) {
+      return
+    }
     if (!pushed.ok) {
       throw new Error(pushed.reason ?? '推送当前脚本失败')
     }
     const time = Number.isFinite(options.time) ? Math.max(0, options.time) : 0
+    const previewPort = this.transport.previewPort
+    if (previewPort !== undefined) {
+      const snapshot = this.io.previewSnapshot()
+      // 快照不是当前文档：不回退到旧 transport.seek/play（避免作用到新文档）。
+      if (snapshot === null || snapshot.documentId !== documentId) {
+        return
+      }
+      await previewPort.restore(snapshot, time, options.resumePlaying)
+      return
+    }
     await this.io.seekTo(time)
+    if (this.io.currentDocumentId() !== documentId) {
+      return
+    }
     if (options.resumePlaying) {
       await this.io.play()
     }
@@ -764,18 +786,42 @@ export class DocumentServiceImpl implements DocumentService, DocumentCommands, C
     }
   }
 
+  /** 最近一次成功推送的实际快照（身份 + 内容范围）；拒绝 / 切换不伪造。 */
+  previewSnapshot(): PreviewScriptSnapshot | null {
+    return this.io.previewSnapshot()
+  }
+
   async seekPreview(time: number): Promise<void> {
     if (!Number.isFinite(time)) {
+      return
+    }
+    // 发起定位时的活跃文档身份：推送排空 / 握手期间换文档（含同路径重开）后旧定位作废。
+    const documentId = this.io.currentDocumentId()
+    const target = Math.max(0, time)
+    const previewPort = this.transport.previewPort
+    if (previewPort !== undefined) {
+      // 能力选择与推送排空交给端口：v2 走时间线队列并保留最近成功身份，
+      // 旧模组仍按「推送后定位」处理。端口在握手后复核这个身份。
+      if (documentId === null) {
+        return
+      }
+      await previewPort.seek(target, documentId)
       return
     }
     // 定位前先把待发修订推给游戏，避免定位落在旧脚本上。
     if (this.io.hasPendingPush()) {
       const pushed = await this.io.flushPendingPush()
+      if (this.io.currentDocumentId() !== documentId) {
+        return
+      }
       if (!pushed.ok && this.previewConnected()) {
         throw new Error(`定位前推送修订失败：${pushed.reason ?? '未知原因'}`)
       }
     }
-    await this.transport.seek(Math.max(0, time))
+    if (this.io.currentDocumentId() !== documentId) {
+      return
+    }
+    await this.transport.seek(target)
   }
 
   previewConnected(): boolean {

@@ -5,6 +5,7 @@
  * 校验只走 `ValidationBridge`。本文件只声明面板与外壳可用的只读/写端口。
  */
 import type { DocCommand } from '../../core/doc/commands.ts'
+import type { PreviewScriptSnapshot } from '../../core/doc/io.ts'
 import type { DocIssue, JsonObject, Selection, AuthoringState } from '../../core/doc/types.ts'
 import type { GraphRequirement } from '../../core/graph/types.ts'
 
@@ -279,6 +280,12 @@ export interface DocumentService {
   flushPreview?(): Promise<{ ok: boolean; reason?: string }> | null
   /** 最近一次预览同步状态（面板显示 ready / 拒绝原因 / issues）。 */
   previewSync?(): PreviewSyncSummary | null
+  /**
+   * 最近一次**成功推送**的脚本快照（身份 + 按实际 payload 算出的内容范围）。
+   *
+   * v2 开播用它固定本轮起止；拒绝的修订不覆盖这里，切换文档后为 `null`。
+   */
+  previewSnapshot?(): PreviewScriptSnapshot | null
   /** 让游戏把预览跳到指定时间。 */
   seekPreview(time: number): Promise<void>
   /** 预览通道是否连通（宿主 WS 连接状态）。 */

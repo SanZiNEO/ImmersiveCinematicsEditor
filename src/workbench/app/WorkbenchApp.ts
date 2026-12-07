@@ -13,7 +13,7 @@
 import type { CatalogIndex } from '../../core/schema/index.ts'
 import { buildCatalog } from '../../core/schema/index.ts'
 import type { FieldCatalog } from '../../core/schema/types.ts'
-import type { DocTransport } from '../../core/doc/io.ts'
+import type { DocTransport, DocumentPreviewPort, PreviewScriptSnapshot } from '../../core/doc/io.ts'
 import type { JsonValue } from '../../core/doc/types.ts'
 import type { ResourceExists } from '../../core/doc/resources.ts'
 import { cloneJson } from '../../core/doc/json.ts'
@@ -301,6 +301,118 @@ export class WorkbenchApp {
 
     // 文档 IO：文件走工作区，播放/预览走模组（游戏没运行就只读写文件）。
     let previewSeekTime = 0
+    const timeline = (): ReturnType<typeof ensureTimelineController> =>
+      ensureTimelineController(this.services)
+    /**
+     * 文档工作流先等 hello_ack 再选 v2 / v1 / legacy：握手前不把排队的旧命令
+     * 发到 v2 连接上；等待期间文档代际变了就放弃这次旧请求。
+     */
+    const startDocumentPreview = async (
+      snapshot: PreviewScriptSnapshot,
+      time: number,
+      play: boolean,
+    ): Promise<void> => {
+      const pathBefore = this.documents.summary().path
+      // 当前活跃文档身份（每次打开 / 新建唯一）：握手与 seek ACK 前后都必须仍是它。
+      const sameDocument = (): boolean =>
+        this.documents.io.currentDocumentId() === snapshot.documentId
+      if (!sameDocument()) {
+        return
+      }
+      await webUiTransport.waitForHelloAck()
+      if (webUiTransport.playbackReady?.() === false) {
+        throw new Error('播放能力尚未协商完成')
+      }
+      // 握手期间换文档（含同路径重开）：旧快照不得启动 / 定位新文档。
+      if (!sameDocument()) {
+        return
+      }
+      const current = this.documents.previewSnapshot()
+      if (current === null
+        || current.documentId !== snapshot.documentId
+        || this.documents.summary().path !== pathBefore) {
+        return
+      }
+      const v2 = webUiTransport.editorClockV2?.() ?? null
+      if (v2 !== null) {
+        await timeline().startDocumentPreview({
+          documentId: snapshot.documentId,
+          revision: snapshot.revision,
+          contentEnd: snapshot.contentEnd,
+          infinite: snapshot.infinite,
+          start: time,
+          play,
+        })
+        return
+      }
+      peekTimelineController()?.interruptEditorPlayback()
+      await webUiTransport.seek(time)
+      // seek ACK 回来时文档可能已换：旧时刻不得写入新状态，也不得据此开播。
+      if (!sameDocument()) {
+        return
+      }
+      previewSeekTime = time
+      if (!play) {
+        return
+      }
+      if (webUiTransport.editorClock() !== null) {
+        await timeline().playFromPreview(time)
+      } else {
+        await webUiTransport.playNow()
+      }
+    }
+    const previewPort: DocumentPreviewPort = {
+      start: (snapshot) => startDocumentPreview(snapshot, 0, true),
+      restore: (snapshot, time, play) => startDocumentPreview(snapshot, time, play),
+      seek: async (time, expectedDocumentId) => {
+        // 旧能力 / 飞行直接调用方不传身份时，退回路径 + docId 对比。
+        const sameDocument = (): boolean => expectedDocumentId === undefined
+          || this.documents.io.currentDocumentId() === expectedDocumentId
+        const before = this.documents.summary()
+        if (!sameDocument()) {
+          return
+        }
+        await webUiTransport.waitForHelloAck()
+        if (webUiTransport.playbackReady?.() === false) {
+          throw new Error('播放能力尚未协商完成')
+        }
+        // 握手期间换文档：旧定位作废。
+        if (!sameDocument()) {
+          return
+        }
+        const current = this.documents.summary()
+        if (before.path !== null
+          && (current.path !== before.path || current.docId !== before.docId)) {
+          return
+        }
+        const v2 = webUiTransport.editorClockV2?.() ?? null
+        if (v2 !== null) {
+          // v2：时间线队列自己排空推送并使用最近成功身份（拒收修订不阻断定位）。
+          await timeline().seekDocumentPreview(time)
+          return
+        }
+        // 旧模组：定位前先排空待发修订，避免定位落在旧脚本上。
+        const flush = this.documents.flushPreview()
+        if (flush !== null) {
+          const result = await flush
+          if (!sameDocument()) {
+            return
+          }
+          if (!result.ok && this.documents.previewConnected()) {
+            throw new Error(`定位前推送修订失败：${result.reason ?? '未知原因'}`)
+          }
+        }
+        if (!sameDocument()) {
+          return
+        }
+        peekTimelineController()?.interruptEditorPlayback()
+        await webUiTransport.seek(time)
+        if (!sameDocument()) {
+          return
+        }
+        previewSeekTime = time
+      },
+    }
     const liveTransport: DocTransport & ValidationTransport = new WorkspaceDocTransport({
       workspace: this.host.workspace,
       files: this.host.files,
@@ -317,6 +429,7 @@ export class WorkbenchApp {
           : ensureTimelineController(this.services).playFromPreview(previewSeekTime),
         validate: (doc) => webUiTransport.validate(doc),
       },
+      previewPort,
     })
     this.docTransport = liveTransport
     this.documents = new DocumentServiceImpl({

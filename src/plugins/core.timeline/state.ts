@@ -44,7 +44,10 @@ import type {
   TrackViewEntry,
 } from '../../workbench/api/documents.ts'
 import type {
+  EditorPlaybackDocument,
+  EditorPlaybackState,
   EditorPreviewClockPort,
+  EditorPreviewClockV2Port,
   PlaybackState,
   PreviewServicePort,
 } from '../../workbench/api/preview.ts'
@@ -140,6 +143,26 @@ interface EditorPlaybackSession {
   startedAt: number
   end: number | null
   followsFiniteEnd: boolean
+  lastSyncAt: number
+  lastSnapshotAt: number
+}
+
+/** v2 一轮播放：范围在开播时固定，同文档成功 update 只推进 revision。 */
+interface EditorV2Round {
+  documentId: string
+  revision: number
+  playbackId: string
+  epoch: number
+  start: number
+  end: number | null
+}
+
+/** v2 本地权威推进：只在成功 ACK 后建立；到固定末帧即结束，不再发 pause/seek/stop。 */
+interface EditorV2Session {
+  round: EditorV2Round
+  /** ACK 确认的实际起始秒（续播时是服务端停住的位置）。 */
+  origin: number
+  startedAt: number
   lastSyncAt: number
   lastSnapshotAt: number
 }
@@ -631,6 +654,31 @@ export class TimelineController {
   private pendingEditorClock: EditorPreviewClockPort | null = null
   private editorPlaybackToken = 0
 
+  /** v2：最近一次成功确认的文档身份（由 ready 回执 / 成功快照推进）。 */
+  private v2Context: { documentId: string; revision: number } | null = null
+  /** v2：当前轮次（含自然结束后的最后身份，供 stop 收口）。 */
+  private v2Round: EditorV2Round | null = null
+  private v2State: EditorPlaybackState['state'] = 'idle'
+  private v2Session: EditorV2Session | null = null
+  /** 意图代际：pause / stop / seek / 文档或连接边界会撤销尚未落地的开播计时。 */
+  private v2Intent = 0
+  /**
+   * 文档 / 连接边界代际：入队、flush 后、收到 ACK 后都须与捕获值一致。
+   *
+   * 意图（`v2Intent`）只描述用户最新操作，边界描述文档与连接本身；旧文档 /
+   * 旧连接的迟到回执按边界丢弃，同一边界内的迟到 ACK 仍保留轮次身份供收口。
+   */
+  private v2Boundary = 0
+  /** 离散 v2 命令单一队列（与边界绑定；reset 换新尾巴释放新边界任务）。 */
+  private v2Queue: Promise<void> = Promise.resolve()
+  private v2QueueBoundary = 0
+  /** 当前订阅的 v2 端口（握手前为 `null`，不缓存空端口）。 */
+  private v2SubscribedPort: EditorPreviewClockV2Port | null = null
+  private unsubscribeV2: (() => void) | null = null
+  private v2PlaybackIdSeq = 0
+  private v2PendingPlay: Promise<void> | null = null
+  private readonly v2Available: Ref<boolean> = ref(false)
+
   /** 预览定位队列（本地即时更新 + 单在途 + 最终 ACK 边界）。 */
   private readonly seekFlow: PreviewSeekFlow
   private scrubbing = false
@@ -662,7 +710,10 @@ export class TimelineController {
     this.frameClock = frameClock
 
     this.seekFlow = new PreviewSeekFlow({
-      send: (time) => this.documents.seekPreview(time),
+      // v2 有独立轮次身份：定位直接走 v2 队列，避免退回旧 editor.seek 形状。
+      send: (time) => this.v2Port() !== null
+        ? this.v2SendSeek(time)
+        : this.documents.seekPreview(time),
       available: () => this.preview !== undefined && this.preview.connected(),
       failed: (reason) => this.notify(`跳转失败：${reason}`, 'warning'),
       idle: () => {
@@ -706,6 +757,7 @@ export class TimelineController {
     }
     if (this.preview !== undefined) {
       this.unsubscribers.push(this.preview.subscribe(() => this.syncPlayback()))
+      this.ensureV2Subscription()
       this.syncPlayback()
     }
     this.applySummary(documents.summary())
@@ -720,6 +772,11 @@ export class TimelineController {
     this.disposed = true
     this.scrubbing = false
     this.leaveEditorPlayback(null)
+    this.v2ResetBoundary(null)
+    this.unsubscribeV2?.()
+    this.unsubscribeV2 = null
+    this.v2SubscribedPort = null
+    this.v2Available.value = false
     this.resetPlaybackDisplay()
     this.cancelPendingPlay()
     // 销毁：等待中的播放 / 旧定位结果全部作废，物理闸门立即释放。
@@ -800,7 +857,7 @@ export class TimelineController {
     () =>
       this.preview !== undefined &&
       this.previewConnected.value &&
-      typeof this.preview.play === 'function',
+      (this.v2Available.value || typeof this.preview.play === 'function'),
   )
 
   readonly transportReason: ComputedRef<string | undefined> = computed(() => {
@@ -810,7 +867,7 @@ export class TimelineController {
     if (!this.previewConnected.value) {
       return '未连接播放端'
     }
-    if (typeof this.preview.play !== 'function') {
+    if (!this.v2Available.value && typeof this.preview.play !== 'function') {
       return '播放端不支持 transport'
     }
     return undefined
@@ -992,6 +1049,7 @@ export class TimelineController {
     if (target === null) {
       return
     }
+    this.v2NoteIntent()
     this.interruptEditorPlayback()
     this.cancelPendingPlay()
     this.scrubbing = false
@@ -1012,6 +1070,7 @@ export class TimelineController {
       return
     }
     // 新拖动取消排队中的显式播放，避免 ACK 后在拖动中迟发。
+    this.v2NoteIntent()
     this.interruptEditorPlayback()
     this.cancelPendingPlay()
     this.scrubbing = true
@@ -1123,6 +1182,7 @@ export class TimelineController {
     if (preview === undefined) {
       return
     }
+    this.v2NoteIntent()
     this.interruptEditorPlayback()
     this.scrubbing = false
     this.playing.value = false
@@ -1853,6 +1913,10 @@ export class TimelineController {
    * 直接停在起始点。旧传输层没有 `editorClock()` 时仍调用原 `play()`。
    */
   async playFromPreview(start: number, end?: number): Promise<void> {
+    if (this.v2Port() !== null) {
+      await this.v2PlayFromPreview(start, end)
+      return
+    }
     const preview = this.preview
     if (!this.canPlay.value || preview === undefined) {
       throw new Error(this.transportReason.value ?? '未连接播放端')
@@ -1883,6 +1947,29 @@ export class TimelineController {
   }
 
   play(): boolean {
+    const v2 = this.v2Port()
+    if (v2 !== null) {
+      if (!this.canPlay.value || this.preview === undefined) {
+        this.notify(this.transportReason.value ?? '未连接播放端', 'warning')
+        return false
+      }
+      if (this.v2PendingPlay !== null) {
+        return true
+      }
+      const target = this.playTarget
+        ?? this.session.value.previewRange?.start
+        ?? 0
+      const task = this.v2PlayFromPreview(target).catch((error: unknown) => {
+        this.notify(`播放失败：${errorText(error)}`, 'warning')
+      })
+      this.v2PendingPlay = task
+      void task.finally(() => {
+        if (this.v2PendingPlay === task) {
+          this.v2PendingPlay = null
+        }
+      })
+      return true
+    }
     const preview = this.preview
     if (!this.canPlay.value || preview === undefined) {
       this.notify(this.transportReason.value ?? '未连接播放端', 'warning')
@@ -1936,6 +2023,12 @@ export class TimelineController {
 
   /** 事件预览保留自己的起止范围，但同样先推送待发修订并经过播放门。 */
   private startRangeWhenSynced(preview: PreviewServicePort, start: number, end: number): boolean {
+    if (this.v2Port() !== null) {
+      void this.v2PlayFromPreview(start, end).catch((error: unknown) => {
+        this.notify(`播放失败：${errorText(error)}`, 'warning')
+      })
+      return true
+    }
     return this.runAfterPreviewFlush(() => {
       void this.startResolvedPlay(preview, start, end)
     })
@@ -2119,12 +2212,17 @@ export class TimelineController {
    * 也不向游戏发 stop / pause。下一次真实 seek 会接管物理位置。
    */
   interruptEditorPlayback(): void {
-    const clock = this.editorPlayback?.clock ?? this.pendingEditorClock
-    if (clock === null) {
-      return
-    }
     const time = this.clampSeekTime(this.displayPlayhead.value)
-    this.leaveEditorPlayback(time)
+    const clock = this.editorPlayback?.clock ?? this.pendingEditorClock
+    if (clock !== null) {
+      this.leaveEditorPlayback(time)
+    }
+    if (this.v2Session !== null || this.v2PendingPlay !== null) {
+      this.v2Intent += 1
+      this.v2PendingPlay = null
+      this.cancelV2LocalClock(time)
+      this.playing.value = false
+    }
   }
 
   private leaveEditorPlayback(commitTime: number | null): EditorPreviewClockPort | null {
@@ -2147,6 +2245,12 @@ export class TimelineController {
   }
 
   pause(): void {
+    if (this.v2Port() !== null) {
+      void this.v2Pause().catch((error: unknown) => {
+        this.notify(`暂停失败：${errorText(error)}`, 'warning')
+      })
+      return
+    }
     if (this.preview === undefined || typeof this.preview.pause !== 'function') {
       this.notify('未连接播放端', 'warning')
       return
@@ -2166,6 +2270,12 @@ export class TimelineController {
   }
 
   stop(): void {
+    if (this.v2Port() !== null) {
+      void this.v2Stop().catch((error: unknown) => {
+        this.notify(`停止失败：${errorText(error)}`, 'warning')
+      })
+      return
+    }
     if (this.preview === undefined || typeof this.preview.stop !== 'function') {
       this.notify('未连接播放端', 'warning')
       return
@@ -2218,7 +2328,12 @@ export class TimelineController {
     this.session.value = this.documents.sessionView()
     this.selection.value = this.selectionService?.snapshot() ?? this.selection.value
     const sync = this.documents.previewSync?.()
-    if (sync?.status === 'rejected' && sync.revision === summary.revision
+    // v2：同文档成功 update 推进 revision 但保留轮次与上限；拒绝不暂停、不丢弃上次成功轮次。
+    if (!documentChanged && sync?.status === 'ready') {
+      this.v2AdoptIdentity(sync.documentId, sync.revision)
+    }
+    if (this.v2Port() === null
+      && sync?.status === 'rejected' && sync.revision === summary.revision
       && (this.editorPlayback !== null || this.pendingEditorClock !== null)) {
       this.pause()
     }
@@ -2232,6 +2347,7 @@ export class TimelineController {
     this.cancelPendingPlay()
     this.playing.value = false
     this.leaveEditorPlayback(null)
+    this.v2ResetBoundary(null)
     this.resetPlaybackDisplay()
     // 旧文档的播放态缓存不能回填到新文档。
     this.playbackHold = this.preview?.playback() ?? null
@@ -2242,6 +2358,7 @@ export class TimelineController {
     if (this.preview === undefined) {
       return
     }
+    this.ensureV2Subscription()
     const connected = this.preview.connected()
     const changed = connected !== this.previewConnected.value
     this.previewConnected.value = connected
@@ -2250,8 +2367,10 @@ export class TimelineController {
       if (!connected) {
         const time = this.clampSeekTime(this.displayPlayhead.value) ?? 0
         this.leaveEditorPlayback(time)
+        this.v2ResetBoundary(time)
       } else {
         this.leaveEditorPlayback(null)
+        this.v2ResetBoundary(null)
       }
       this.scrubbing = false
       this.playTarget = null
@@ -2265,6 +2384,11 @@ export class TimelineController {
     if (!connected) {
       // 断线时旧的 playing/time 不能把本地 UI 拉回去。
       this.playing.value = false
+      return
+    }
+    if (this.v2Port() !== null) {
+      // v2 的播放态只经独立 playback.state 订阅（按身份 / epoch 门控），
+      // 常规状态推送不能回写本地头或 playing。
       return
     }
     if ((this.preview.editorClock?.() ?? null) !== null) {
@@ -2398,6 +2522,981 @@ export class TimelineController {
     void playback.clock.pause(end).catch((error: unknown) => {
       this.notify(`到达播放终点后暂停失败：${errorText(error)}`, 'warning')
     })
+  }
+
+  // ── v2 播放状态机（editor.clock.v2） ───────────────────────
+
+  /** 每次现取，不缓存握手前的空端口。 */
+  private v2Port(): EditorPreviewClockV2Port | null {
+    return this.preview?.editorClockV2?.() ?? null
+  }
+
+  /** 协商结果变化时重建 `playback.state` 订阅；旧端口不继续写新状态。 */
+  private ensureV2Subscription(): void {
+    const port = this.v2Port()
+    this.v2Available.value = port !== null
+    if (port === this.v2SubscribedPort) {
+      return
+    }
+    const lost = this.v2SubscribedPort !== null && port === null
+    this.unsubscribeV2?.()
+    this.unsubscribeV2 = null
+    this.v2SubscribedPort = port
+    if (port !== null) {
+      // 首次协商出 v2 时，旧编辑时钟的本地权威让位给 v2。
+      if (this.editorPlayback !== null || this.pendingEditorClock !== null) {
+        this.leaveEditorPlayback(null)
+      }
+      this.unsubscribeV2 = port.subscribe((state) => this.onV2PlaybackState(state))
+    } else if (lost) {
+      this.v2ResetBoundary(null)
+    }
+  }
+
+  /** 用户 / 文档意图换代：撤销尚未落地的开播计时，不向游戏发命令。 */
+  private v2NoteIntent(): void {
+    this.v2Intent += 1
+    this.v2PendingPlay = null
+  }
+
+  /**
+   * 离散命令单一队列：同一时刻只有一个 v2 控制 / 定位在途。
+   *
+   * 队列与边界绑定：入队时跨过边界的任务不再执行；reset 直接换新尾巴，
+   * 新文档 / 新连接的任务不必等旧连接的迟到回执。任务内部还须在 flush 后
+   * 与收到 ACK 后复核同一个边界。
+   */
+  private v2Run(task: (boundary: number) => Promise<void>): Promise<void> {
+    const boundary = this.v2Boundary
+    const prior = this.v2QueueBoundary === boundary ? this.v2Queue : Promise.resolve()
+    const invoke = async (): Promise<void> => {
+      if (this.disposed || boundary !== this.v2Boundary) {
+        return
+      }
+      await task(boundary)
+    }
+    const result = prior.then(invoke, invoke)
+    const tail = result.then(() => undefined, () => undefined)
+    // reset 已换上新尾巴时，旧边界的完成不得把它覆盖回去。
+    if (this.v2Boundary === boundary) {
+      this.v2Queue = tail
+      this.v2QueueBoundary = boundary
+    }
+    return result
+  }
+
+  private v2NextPlaybackId(): string {
+    this.v2PlaybackIdSeq += 1
+    return `pb-${Date.now().toString(36)}-${this.v2PlaybackIdSeq.toString(36)}`
+  }
+
+  /** 成功确认的身份推进：同文档只更新 revision，不中断轮次 / 上限。 */
+  private v2AdoptIdentity(documentId: string, revision: number): void {
+    const previous = this.v2Context
+    if (previous !== null && previous.documentId === documentId && previous.revision === revision) {
+      if (this.v2Round !== null && this.v2Round.documentId === documentId) {
+        this.v2Round.revision = revision
+      }
+      return
+    }
+    if (previous !== null && previous.documentId !== documentId) {
+      // 换文档也是边界：旧队列 / 旧定位尾项 / 迟到 ACK 都不得到新文档上执行。
+      this.abandonSeek()
+    }
+    this.v2Context = { documentId, revision }
+    if (this.v2Round !== null && this.v2Round.documentId === documentId) {
+      this.v2Round.revision = revision
+    }
+  }
+
+  /** 文档 / 连接边界：清掉旧轮次与身份；迟到 ACK / 状态不得写回新状态。 */
+  private v2ResetBoundary(commitTime: number | null): void {
+    this.v2Boundary += 1
+    this.v2Queue = Promise.resolve()
+    this.v2QueueBoundary = this.v2Boundary
+    this.v2Intent += 1
+    this.v2PendingPlay = null
+    this.cancelV2LocalClock(commitTime)
+    this.playing.value = false
+    this.v2Round = null
+    this.v2State = 'idle'
+    this.v2Context = null
+  }
+
+  /** 只撤本地权威计时，不发 pause / stop / seek。 */
+  private cancelV2LocalClock(commitTime: number | null): void {
+    const session = this.v2Session
+    const round = session?.round ?? this.v2Round
+    if (session === null) {
+      return
+    }
+    this.v2Session = null
+    this.cancelPlaybackFrame()
+    this.playing.value = false
+    this.animatedPlayhead.value = null
+    this.playbackPauseUntil = null
+    this.playbackHold = this.preview?.playback() ?? null
+    if (commitTime !== null && round !== null) {
+      this.documents.setPlayhead(this.v2ClampTime(commitTime, round))
+    }
+  }
+
+  private v2ClampTime(time: number, round: EditorV2Round | null): number {
+    const finite = Number.isFinite(time) ? Math.max(0, time) : 0
+    if (round !== null && round.end !== null) {
+      return Math.min(finite, round.end)
+    }
+    return finite
+  }
+
+  /**
+   * 发离散 v2 命令前把待发修订排空，并采用**最近成功**的精确 revision。
+   *
+   * 推送被拒 / 离线时保留上次成功身份（不 pause、不丢弃轮次）；此时队列已稳定，
+   * 命令按旧 revision 排在拒收之后，不会带旧 revision 越过已接受的 update。
+   *
+   * 四次排空后仍不精确成功时 `settled === false`：已有轮次仍可继续控制，
+   * 但调用方不得用它开新轮（新轮必须等最新 push 成功）。
+   */
+  private async v2SyncDocument(): Promise<{
+    documentId: string
+    revision: number
+    /** 最新修订已成功推送且快照就绪；只有它为真才允许开新轮。 */
+    settled: boolean
+  } | null> {
+    const prior = this.documents.previewSync?.() ?? null
+    const summary = this.documents.summary()
+    // 当前修订已被明确拒收且没有更新编辑：保留上次成功轮次，不重复送同一修订。
+    if (prior !== null && prior.status === 'rejected' && prior.revision === summary.revision) {
+      return this.v2Context === null ? null : { ...this.v2Context, settled: false }
+    }
+    // 排空文档推送队列：命令不能排在已发送的 update 之后却带旧 revision。
+    for (let round = 0; round < 4; round += 1) {
+      const flush = this.documents.flushPreview?.() ?? null
+      if (flush === null) {
+        break
+      }
+      try {
+        const result = await flush
+        // 拒收 / 离线：保留上次成功状态；不再重试同一修订，队列此时已稳定。
+        if (!result.ok) {
+          break
+        }
+      } catch {
+        // 失败保留上次成功状态，由命令层如实呈现；队列此时已稳定。
+        break
+      }
+    }
+    const sync = this.documents.previewSync?.() ?? null
+    const snapshot = this.documents.previewSnapshot?.() ?? null
+    const exact = sync !== null && sync.status === 'ready'
+      && snapshot !== null
+      && snapshot.documentId === sync.documentId
+      && snapshot.revision === sync.revision
+    if (sync !== null && exact) {
+      this.v2AdoptIdentity(sync.documentId, sync.revision)
+    }
+    const context = this.v2Context
+    if (context === null) {
+      return null
+    }
+    // 四次排空后仍可能有过时 revision（在途 / 拒收 / 有新编辑）：旧轮次仍可
+    // 继续 pause / resume / stop，但新开播必须等最新 push 成功。
+    const latest = this.documents.summary()
+    const settled = sync !== null && exact && latest.revision === sync.revision
+    return { ...context, settled }
+  }
+
+  /**
+   * 本轮范围：显式范围 → 实际成功推送快照的内容范围。
+   * 有限端点必须 `0 <= start < end`；有限空区间不发送 play。
+   * 没有与当前成功身份匹配的快照时不得用实时草稿推长度，按空区间处理。
+   */
+  private v2Plan(
+    start: number,
+    explicitEnd?: number,
+    extent?: { contentEnd: number | null; infinite: boolean },
+  ): { end: number | null; empty: boolean } {
+    if (explicitEnd !== undefined && Number.isFinite(explicitEnd)) {
+      return { end: Math.max(start, explicitEnd), empty: !(explicitEnd > start) }
+    }
+    const range = this.session.value.previewRange
+    if (range !== null && Number.isFinite(range.end)) {
+      return { end: Math.max(start, range.end), empty: !(range.end > start) }
+    }
+    let contentEnd: number | null = null
+    let infinite = false
+    if (extent !== undefined) {
+      contentEnd = extent.contentEnd
+      infinite = extent.infinite
+    } else {
+      const snapshot = this.documents.previewSnapshot?.() ?? null
+      const context = this.v2Context
+      if (snapshot !== null && context !== null
+        && snapshot.documentId === context.documentId
+        && snapshot.revision === context.revision) {
+        contentEnd = snapshot.contentEnd
+        infinite = snapshot.infinite
+      } else {
+        // 实时草稿里的内容长度不是游戏已接受的脚本，不能用来定本轮终点。
+        return { end: null, empty: true }
+      }
+    }
+    if (infinite) {
+      return { end: null, empty: false }
+    }
+    if (contentEnd === null || contentEnd <= start) {
+      return { end: null, empty: true }
+    }
+    return { end: contentEnd, empty: false }
+  }
+
+  private async v2PlayFromPreview(start: number, explicitEnd?: number): Promise<void> {
+    if (!Number.isFinite(start)) {
+      throw new RangeError('播放起点必须是有限数字')
+    }
+    const target = Math.max(0, start)
+    this.cancelPendingPlay()
+    const token = ++this.playGateToken
+    const lifecycle = this.v2Intent
+    // 最终定位 ACK 之后才继续播放；上次最终定位失败时先按用户目标重试一次。
+    const recoverTarget = this.playTarget
+    const gate = (recoverTarget !== null ? this.seekFlow.recover(recoverTarget) : null)
+      ?? this.seekFlow.whenSettled()
+    if (gate !== null) {
+      const delivered = await gate
+      if (!delivered || token !== this.playGateToken || this.disposed) {
+        return
+      }
+    }
+    await this.v2Run(async (boundary) => {
+      if (this.disposed) {
+        return
+      }
+      const port = this.v2Port()
+      if (port === null) {
+        return
+      }
+      const context = await this.v2SyncDocument()
+      if (context === null) {
+        throw new Error('模组尚未确认当前脚本')
+      }
+      // 同步期间换了文档 / 连接：这次播放请求不属于新边界。
+      if (boundary !== this.v2Boundary) {
+        return
+      }
+      if (!this.preview?.connected()) {
+        throw new Error('播放连接已断开')
+      }
+      if (lifecycle !== this.v2Intent) {
+        return
+      }
+      const round = this.v2Round
+      if (explicitEnd === undefined
+        && round !== null
+        && round.documentId === context.documentId
+        && this.v2State === 'paused') {
+        await this.v2ResumeNow(port, context, round, lifecycle, boundary)
+        return
+      }
+      if (this.v2State === 'playing' && this.v2Session !== null) {
+        return
+      }
+      // 普通重播沿用原计算目标（显式预览起点 / 用户定位），不把 ended 改成 0。
+      const startAt = target
+      const plan = this.v2Plan(startAt, explicitEnd)
+      if (plan.empty) {
+        await this.v2StaticSeekNow(port, context, startAt, lifecycle, boundary)
+        return
+      }
+      // 新轮必须等最新修订成功推送；旧身份只够继续控制已有轮次。
+      if (!context.settled) {
+        throw new Error('最新脚本尚未推送成功')
+      }
+      await this.v2StartNewNow(port, context, startAt, plan.end, lifecycle, boundary)
+    })
+  }
+
+  private async v2StartNewNow(
+    port: EditorPreviewClockV2Port,
+    context: EditorPlaybackDocument,
+    start: number,
+    end: number | null,
+    lifecycle: number,
+    boundary: number,
+  ): Promise<void> {
+    this.leaveEditorPlayback(null)
+    const round: EditorV2Round = {
+      documentId: context.documentId,
+      revision: context.revision,
+      playbackId: this.v2NextPlaybackId(),
+      epoch: 0,
+      start,
+      end,
+    }
+    const state = await port.start({
+      documentId: round.documentId,
+      revision: round.revision,
+      playbackId: round.playbackId,
+      start: round.start,
+      end: round.end,
+    })
+    this.v2ApplyStartAck(state, round, lifecycle, boundary)
+  }
+
+  private async v2ResumeNow(
+    port: EditorPreviewClockV2Port,
+    context: EditorPlaybackDocument,
+    round: EditorV2Round,
+    lifecycle: number,
+    boundary: number,
+  ): Promise<void> {
+    round.revision = context.revision
+    const state = await port.resume({
+      documentId: round.documentId,
+      revision: round.revision,
+      playbackId: round.playbackId,
+      epoch: round.epoch,
+    })
+    this.v2ApplyStartAck(state, round, lifecycle, boundary)
+  }
+
+  /** 开播 / 续播 ACK：只有同一文档边界 + 最新意图才能建立本地计时；旧 ACK 只更新轮次身份。 */
+  private v2ApplyStartAck(
+    state: EditorPlaybackState,
+    round: EditorV2Round,
+    lifecycle: number,
+    boundary: number,
+  ): void {
+    if (this.disposed || boundary !== this.v2Boundary) {
+      return
+    }
+    const context = this.v2Context
+    if (context === null || state.documentId !== context.documentId) {
+      return
+    }
+    // 同文档 update 可能在命令往返中成功；round 用最新成功 revision，不回退。
+    round.revision = Math.max(state.revision, context.revision)
+    if (typeof state.playbackId === 'string' && state.playbackId.length > 0) {
+      round.playbackId = state.playbackId
+    }
+    if (state.epoch !== null) {
+      round.epoch = state.epoch
+    }
+    if (state.state === 'ended') {
+      // 晚到的 ended 仍确认轮次结束（保留身份与 epoch），但不抢新 scrub 的显示。
+      this.v2FinishAtEnd(round, round.end ?? state.time, lifecycle === this.v2Intent)
+      return
+    }
+    this.v2Round = round
+    this.v2State = state.state
+    if (state.state !== 'playing') {
+      this.cancelV2LocalClock(null)
+      this.playing.value = false
+      // 开播被拒成 idle：不保留一个无法续播的轮次身份。
+      if (state.state === 'idle') {
+        this.v2Round = null
+      }
+      // 只有最新意图才回写显示；旧 ACK 的停住位置不覆盖新 scrub。
+      if (lifecycle === this.v2Intent) {
+        this.documents.setPlayhead(this.v2ClampTime(state.time, round))
+      }
+      return
+    }
+    if (lifecycle !== this.v2Intent || this.disposed) {
+      // 后续 pause / stop / seek 已排队：不启动本地计时，等后续 ACK 收口。
+      this.playing.value = false
+      return
+    }
+    this.playTarget = null
+    this.v2BeginLocalClock(round, state.time)
+  }
+
+  private v2BeginLocalClock(round: EditorV2Round, origin: number): void {
+    if (this.v2Session !== null) {
+      this.cancelV2LocalClock(null)
+    }
+    const now = this.frameClock?.now() ?? 0
+    this.v2Session = {
+      round,
+      origin,
+      startedAt: now,
+      lastSyncAt: now,
+      lastSnapshotAt: now,
+    }
+    this.v2State = 'playing'
+    this.playing.value = true
+    this.animatedPlayhead.value = origin
+    this.documents.setPlayhead(this.v2ClampTime(origin, round))
+    this.playbackHold = this.preview?.playback() ?? null
+    const port = this.v2Port()
+    try {
+      port?.sync({
+        documentId: round.documentId,
+        revision: round.revision,
+        playbackId: round.playbackId,
+        epoch: round.epoch,
+        time: this.v2ClampTime(origin, round),
+      })
+    } catch {
+      // 样本失败不影响本地权威计时。
+    }
+    if (this.frameClock !== undefined) {
+      this.playheadFrameAt = now
+      this.playheadFrame = this.frameClock.request(this.renderV2Playback)
+    }
+  }
+
+  /** v2 本地推进：只做有界速率校准与固定末帧收口。 */
+  private readonly renderV2Playback = (timestamp: number): void => {
+    this.playheadFrame = undefined
+    const session = this.v2Session
+    if (session === null || this.disposed) {
+      return
+    }
+    const at = Math.max(session.startedAt, timestamp)
+    const raw = session.origin + (at - session.startedAt) / 1000
+    const end = session.round.end
+    if (end !== null && raw >= end) {
+      this.v2FinishAtEnd(session.round, end)
+      return
+    }
+    this.animatedPlayhead.value = raw
+    const snapshotSlots = Math.floor((at - session.lastSnapshotAt + EDITOR_CLOCK_SYNC_EPSILON_MS)
+      / EDITOR_SESSION_SNAPSHOT_INTERVAL_MS)
+    if (snapshotSlots > 0) {
+      session.lastSnapshotAt += snapshotSlots * EDITOR_SESSION_SNAPSHOT_INTERVAL_MS
+      this.documents.setPlayhead(raw)
+      if (this.v2Session !== session) {
+        return
+      }
+    }
+    const syncSlots = Math.floor((at - session.lastSyncAt + EDITOR_CLOCK_SYNC_EPSILON_MS)
+      / EDITOR_CLOCK_SYNC_INTERVAL_MS)
+    if (syncSlots > 0) {
+      session.lastSyncAt += syncSlots * EDITOR_CLOCK_SYNC_INTERVAL_MS
+      try {
+        this.v2Port()?.sync({
+          documentId: session.round.documentId,
+          revision: session.round.revision,
+          playbackId: session.round.playbackId,
+          epoch: session.round.epoch,
+          time: raw,
+        })
+      } catch {
+        // 样本失败不改变本地时间；下一帧继续。
+      }
+    }
+    if (this.frameClock !== undefined) {
+      this.playheadFrameAt = at
+      this.playheadFrame = this.frameClock.request(this.renderV2Playback)
+    }
+  }
+
+  /** 自然末帧：停止本地计时并保留末帧；不发 seek / pause / stop。 */
+  private v2FinishAtEnd(round: EditorV2Round, end: number, commitDisplay = true): void {
+    if (this.v2Session !== null && this.v2Session.round !== round) {
+      return
+    }
+    this.v2Session = null
+    this.cancelPlaybackFrame()
+    this.playing.value = false
+    this.v2State = 'ended'
+    this.v2Round = round
+    if (commitDisplay) {
+      this.documents.setPlayhead(end)
+    }
+    this.animatedPlayhead.value = null
+    this.playbackPauseUntil = null
+    this.playbackHold = this.preview?.playback() ?? null
+  }
+
+  /** v2 `playback.state`：只用于自然结束 / 远端竞态与迟到状态忽略，绝不当命令 ACK。 */
+  private onV2PlaybackState(state: EditorPlaybackState): void {
+    if (this.disposed || this.v2Port() === null) {
+      return
+    }
+    const context = this.v2Context
+    if (context === null
+      || state.documentId !== context.documentId
+      || state.revision !== context.revision) {
+      return
+    }
+    const round = this.v2Round
+    if (round !== null) {
+      if (state.playbackId !== round.playbackId) {
+        return
+      }
+      if (state.epoch !== null && state.epoch !== round.epoch) {
+        // 自然结束可能带回游戏推进后的 epoch；更旧的迟到样本仍丢弃。
+        if (state.state !== 'ended' || state.epoch < round.epoch) {
+          return
+        }
+      }
+    } else if (state.playbackId !== null) {
+      return
+    }
+    if (state.state === 'ended') {
+      if (round !== null) {
+        // 自然结束时游戏也推进 epoch；保留它供后续 stop 使用同一轮身份。
+        if (state.epoch !== null) {
+          round.epoch = state.epoch
+        }
+        this.v2FinishAtEnd(round, round.end ?? state.time)
+      }
+      return
+    }
+    if (state.state === 'paused') {
+      // 本地已先到末帧：远端 pause 竞态不得复活或改写结束状态。
+      if (this.v2State === 'ended') {
+        return
+      }
+      if (this.v2State === 'playing') {
+        this.cancelV2LocalClock(null)
+        this.v2State = 'paused'
+        if (round !== null && state.epoch !== null) {
+          round.epoch = state.epoch
+        }
+        this.documents.setPlayhead(this.v2ClampTime(state.time, round))
+        this.playbackHold = this.preview?.playback() ?? null
+      }
+      return
+    }
+    if (state.state === 'idle') {
+      if (this.v2State === 'ended') {
+        return
+      }
+      this.cancelV2LocalClock(null)
+      this.v2State = 'idle'
+      this.v2Round = null
+      this.documents.setPlayhead(0)
+      this.playbackHold = this.preview?.playback() ?? null
+    }
+    // 'playing' 状态推送绝不启动本地计时：开播边界只认命令 ACK。
+  }
+
+  /**
+   * v2 定位：有活动轮次用轮次身份并钳在 [0,end]；停止 / 结束 / 无轮次用静态身份。
+   * 串行队列保证它排在已发送 update 之后且采用最新成功 revision。
+   */
+  private v2SendSeek(time: number): Promise<void> {
+    const lifecycle = this.v2Intent
+    return this.v2Run(async (boundary) => {
+      const port = this.v2Port()
+      if (port === null || this.disposed) {
+        return
+      }
+      const context = await this.v2SyncDocument()
+      if (context === null) {
+        return
+      }
+      // flush 期间换了文档 / 连接：这个目标不属于新边界。
+      if (boundary !== this.v2Boundary) {
+        return
+      }
+      this.cancelV2LocalClock(null)
+      this.playing.value = false
+      const active = this.v2Round !== null
+        && this.v2Round.documentId === context.documentId
+        && this.v2State !== 'ended'
+        && this.v2State !== 'idle'
+      const round = active ? this.v2Round : null
+      const target = this.v2ClampTime(time, round)
+      const state = await port.seek({
+        documentId: context.documentId,
+        revision: context.revision,
+        playbackId: round?.playbackId ?? null,
+        epoch: round?.epoch ?? null,
+        time: target,
+      })
+      this.v2ApplySeekAck(state, round, lifecycle, boundary, time)
+    })
+  }
+
+  /**
+   * 定位 ACK：轮次身份总是按成功回执推进（后续 pause / stop 要用）；
+   * 只有最新意图 + 当前最终目标才允许把回执位置写回显示，晚到 / 中间目标
+   * 的 ACK 不能覆盖新 scrub。
+   */
+  private v2ApplySeekAck(
+    state: EditorPlaybackState,
+    round: EditorV2Round | null,
+    lifecycle: number,
+    boundary: number,
+    requested: number,
+  ): void {
+    if (this.disposed || boundary !== this.v2Boundary) {
+      return
+    }
+    const context = this.v2Context
+    if (context === null || state.documentId !== context.documentId) {
+      return
+    }
+    // 最新意图且回执就是当前最终目标（拖动中间目标不抢显示）。
+    const current = lifecycle === this.v2Intent
+      && (this.playTarget === null || Math.abs(this.playTarget - requested) <= SEEK_SAME_EPSILON)
+    this.cancelV2LocalClock(null)
+    this.playing.value = false
+    let nextRound = round
+    if (typeof state.playbackId === 'string' && state.playbackId.length > 0) {
+      if (nextRound !== null && nextRound.documentId === context.documentId) {
+        nextRound.revision = Math.max(state.revision, context.revision)
+        nextRound.playbackId = state.playbackId
+        if (state.epoch !== null) {
+          nextRound.epoch = state.epoch
+        }
+      } else {
+        // 初始静态定位不应返回轮次；不凭空构造没有固定上限的轮次。
+        nextRound = null
+      }
+    } else {
+      // 终止 / 静态定位可能返回空标识。
+      nextRound = null
+    }
+    if (state.state === 'ended') {
+      this.v2State = 'ended'
+      this.v2Round = nextRound
+      if (current) {
+        this.documents.setPlayhead(this.v2ClampTime(nextRound?.end ?? state.time, nextRound))
+        this.animatedPlayhead.value = null
+      }
+      return
+    }
+    this.v2State = state.state === 'playing' ? 'paused' : state.state
+    this.v2Round = nextRound
+    if (current) {
+      this.documents.setPlayhead(this.v2ClampTime(state.time, nextRound))
+      this.animatedPlayhead.value = null
+    }
+    this.playbackPauseUntil = null
+    this.playbackHold = this.preview?.playback() ?? null
+  }
+
+  /** 初始 / 无活动轮次的静态定位：`playbackId:null`、`epoch:null`。 */
+  private async v2StaticSeekNow(
+    port: EditorPreviewClockV2Port,
+    context: EditorPlaybackDocument,
+    time: number,
+    lifecycle: number,
+    boundary: number,
+  ): Promise<EditorPlaybackState | null> {
+    if (this.disposed || boundary !== this.v2Boundary || lifecycle !== this.v2Intent) {
+      return null
+    }
+    this.leaveEditorPlayback(null)
+    this.cancelV2LocalClock(null)
+    this.playing.value = false
+    this.v2Round = null
+    this.v2State = 'idle'
+    const state = await port.seek({
+      documentId: context.documentId,
+      revision: context.revision,
+      playbackId: null,
+      epoch: null,
+      time: this.v2ClampTime(time, null),
+    })
+    this.v2ApplySeekAck(state, null, lifecycle, boundary, this.v2ClampTime(time, null))
+    return state
+  }
+
+  private async v2Pause(): Promise<void> {
+    this.v2NoteIntent()
+    this.cancelPendingPlay()
+    const frozen = this.clampSeekTime(this.displayPlayhead.value) ?? 0
+    this.cancelV2LocalClock(frozen)
+    this.playing.value = false
+    const lifecycle = this.v2Intent
+    await this.v2Run(async (boundary) => {
+      const port = this.v2Port()
+      if (port === null || this.disposed) {
+        return
+      }
+      const context = await this.v2SyncDocument()
+      if (context === null) {
+        return
+      }
+      if (boundary !== this.v2Boundary) {
+        return
+      }
+      const round = this.v2Round
+      if (round === null || round.documentId !== context.documentId) {
+        return
+      }
+      // 同一轮已暂停 / 已结束：不重复发 pause；本地计时已由入口冻结。
+      if (this.v2State === 'ended' || this.v2State === 'idle' || this.v2State === 'paused') {
+        return
+      }
+      const state = await port.pause({
+        documentId: context.documentId,
+        revision: context.revision,
+        playbackId: round.playbackId,
+        epoch: round.epoch,
+      })
+      this.v2ApplyPauseAck(state, round, lifecycle, boundary)
+    })
+  }
+
+  private v2ApplyPauseAck(
+    state: EditorPlaybackState,
+    round: EditorV2Round,
+    lifecycle: number,
+    boundary: number,
+  ): void {
+    if (this.disposed || boundary !== this.v2Boundary) {
+      return
+    }
+    const context = this.v2Context
+    if (context === null || state.documentId !== context.documentId) {
+      return
+    }
+    round.revision = Math.max(state.revision, context.revision)
+    if (typeof state.playbackId === 'string' && state.playbackId.length > 0) {
+      round.playbackId = state.playbackId
+    }
+    if (state.epoch !== null) {
+      round.epoch = state.epoch
+    }
+    this.v2Round = round
+    this.cancelV2LocalClock(null)
+    const current = lifecycle === this.v2Intent
+    if (state.state === 'ended') {
+      this.v2State = 'ended'
+      if (current) {
+        this.documents.setPlayhead(this.v2ClampTime(round.end ?? state.time, round))
+      }
+      return
+    }
+    if (state.state === 'idle') {
+      if (current) {
+        this.v2ResetLocalIdle()
+      } else {
+        this.v2Round = null
+        this.v2State = 'idle'
+        this.playbackHold = this.preview?.playback() ?? null
+      }
+      return
+    }
+    // 自然结束已确认：迟到的 pause ACK 不得把 ended 倒退成 paused。
+    if (this.v2State === 'ended') {
+      return
+    }
+    this.v2State = 'paused'
+    // 被后续意图取代时不回写旧停住位置；epoch 仍按成功 ACK 更新。
+    if (current) {
+      this.documents.setPlayhead(this.v2ClampTime(state.time, round))
+    }
+    this.animatedPlayhead.value = null
+    this.playbackHold = this.preview?.playback() ?? null
+  }
+
+  private async v2Stop(): Promise<void> {
+    this.v2NoteIntent()
+    this.cancelPendingPlay()
+    this.playTarget = null
+    // 停止也卸掉旧的定位尾项与等待者：停止后的 ACK 不再回写新意图。
+    this.seekFlow.reset(false)
+    this.cancelV2LocalClock(null)
+    this.playing.value = false
+    const lifecycle = this.v2Intent
+    await this.v2Run(async (boundary) => {
+      const port = this.v2Port()
+      if (port === null || this.disposed) {
+        return
+      }
+      const context = await this.v2SyncDocument()
+      if (boundary !== this.v2Boundary) {
+        return
+      }
+      const round = this.v2Round
+      if (context === null || round === null || round.documentId !== context.documentId) {
+        this.v2ResetLocalIdle(lifecycle === this.v2Intent)
+        return
+      }
+      const state = await port.stop({
+        documentId: context.documentId,
+        revision: context.revision,
+        playbackId: round.playbackId,
+        epoch: round.epoch,
+      })
+      this.v2ApplyStopAck(state, round, boundary, lifecycle)
+    })
+  }
+
+  private v2ApplyStopAck(
+    state: EditorPlaybackState,
+    round: EditorV2Round,
+    boundary: number,
+    lifecycle: number,
+  ): void {
+    if (this.disposed || boundary !== this.v2Boundary) {
+      return
+    }
+    const context = this.v2Context
+    // 身份门：旧文档 / 旧轮的 stop 回执不得清零已经接管的新状态。
+    if (context === null || context.documentId !== state.documentId) {
+      return
+    }
+    const active = this.v2Round
+    if (active !== null && active.playbackId !== round.playbackId) {
+      return
+    }
+    this.cancelV2LocalClock(null)
+    this.playing.value = false
+    this.v2Round = null
+    this.v2State = 'idle'
+    // 停止往返中同文档 update 仍可能成功；身份只前进不回退。
+    this.v2Context = {
+      documentId: state.documentId,
+      revision: Math.max(state.revision, context.revision),
+    }
+    // 停止归零只属于最新意图；停止在途时的新 scrub 显示不被旧 ACK 抹掉。
+    if (lifecycle === this.v2Intent) {
+      this.documents.setPlayhead(0)
+      this.animatedPlayhead.value = null
+    }
+    this.playbackPauseUntil = null
+    this.playbackHold = this.preview?.playback() ?? null
+  }
+
+  private v2ResetLocalIdle(commitDisplay = true): void {
+    this.cancelV2LocalClock(null)
+    this.playing.value = false
+    this.v2Round = null
+    this.v2State = 'idle'
+    if (commitDisplay) {
+      this.documents.setPlayhead(0)
+      this.animatedPlayhead.value = null
+    }
+    this.playbackPauseUntil = null
+  }
+
+  /**
+   * 文档工作流（打开 / 新建 / 重连重推）承接。
+   *
+   * 总是先按同一 v2 状态机做静态定位（`playbackId:null` / `epoch:null`），
+   * ACK 后复核意图与边界才允许开播；定位期间同文档 update 成功时用精确成功
+   * revision 与其快照重算范围，绝不用实时编辑草稿推长度。
+   */
+  async startDocumentPreview(input: {
+    documentId: string
+    revision: number
+    contentEnd: number | null
+    infinite: boolean
+    start: number
+    play: boolean
+  }): Promise<void> {
+    const port = this.v2Port()
+    if (port === null) {
+      throw new Error('模组未协商 editor.clock.v2')
+    }
+    this.v2NoteIntent()
+    this.cancelPendingPlay()
+    this.playTarget = null
+    this.seekFlow.reset(false)
+    this.cancelV2LocalClock(null)
+    this.playing.value = false
+    const lifecycle = this.v2Intent
+    await this.v2Run(async (boundary) => {
+      if (this.disposed || boundary !== this.v2Boundary) {
+        return
+      }
+      if (!this.preview?.connected()) {
+        throw new Error('播放连接已断开')
+      }
+      const context = await this.v2SyncDocument()
+      // 等待握手 / 推送期间已换文档 / 连接：旧请求不能定位或开新轮。
+      if (this.disposed || boundary !== this.v2Boundary) {
+        return
+      }
+      if (context === null) {
+        throw new Error('模组尚未确认当前脚本')
+      }
+      if (context.documentId !== input.documentId) {
+        return
+      }
+      if (lifecycle !== this.v2Intent) {
+        return
+      }
+      const start = Math.max(0, Number.isFinite(input.start) ? input.start : 0)
+      // 打开 / 新建 / 重推统一先静态定位；最终定位 ACK 之前不开播。
+      const ack = await this.v2StaticSeekNow(port, context, start, lifecycle, boundary)
+      if (ack === null) {
+        return
+      }
+      if (this.disposed || boundary !== this.v2Boundary || lifecycle !== this.v2Intent) {
+        return
+      }
+      if (!input.play) {
+        return
+      }
+      if (!this.preview?.connected()) {
+        throw new Error('播放连接已断开')
+      }
+      const fresh = this.v2ExactPreview(input.documentId)
+      if (fresh === null) {
+        throw new Error('最新推送快照尚未就绪')
+      }
+      if (!fresh.context.settled) {
+        throw new Error('最新脚本尚未推送成功')
+      }
+      const plan = this.v2Plan(start, undefined, fresh.extent)
+      if (plan.empty) {
+        return
+      }
+      await this.v2StartNewNow(port, fresh.context, start, plan.end, lifecycle, boundary)
+    })
+  }
+
+  /**
+   * 精确成功身份 + 其实际 payload 快照。
+   *
+   * 只认 `previewSync === ready` 且与 `previewSnapshot` 同修订的快照；不匹配
+   * 时返回 `null`（调用方不得用实时草稿补长度）。`settled` 要求本地最新修订
+   * 就是这次成功推送的修订。
+   */
+  private v2ExactPreview(documentId: string): {
+    context: { documentId: string; revision: number; settled: boolean }
+    extent: { contentEnd: number | null; infinite: boolean }
+  } | null {
+    const context = this.v2Context
+    if (context === null || context.documentId !== documentId) {
+      return null
+    }
+    const sync = this.documents.previewSync?.() ?? null
+    const snapshot = this.documents.previewSnapshot?.() ?? null
+    if (sync === null || sync.status !== 'ready'
+      || snapshot === null
+      || sync.documentId !== documentId
+      || snapshot.documentId !== sync.documentId
+      || snapshot.revision !== sync.revision) {
+      return null
+    }
+    this.v2AdoptIdentity(sync.documentId, sync.revision)
+    const latest = this.v2Context
+    if (latest === null || latest.documentId !== documentId || latest.revision !== sync.revision) {
+      return null
+    }
+    const summary = this.documents.summary()
+    return {
+      context: {
+        documentId: latest.documentId,
+        revision: latest.revision,
+        settled: summary.revision === sync.revision,
+      },
+      extent: { contentEnd: snapshot.contentEnd, infinite: snapshot.infinite },
+    }
+  }
+
+  /** 文档工作流 / 飞行检查的离散定位（走 v2 轮次身份或静态身份）。 */
+  async seekDocumentPreview(time: number): Promise<void> {
+    const target = Math.max(0, Number.isFinite(time) ? time : 0)
+    this.v2NoteIntent()
+    this.cancelPendingPlay()
+    this.playTarget = target
+    this.cancelV2LocalClock(this.clampSeekTime(this.displayPlayhead.value))
+    this.playing.value = false
+    this.documents.setPlayhead(target)
+    await this.v2SendSeek(target)
   }
 
   /** 刷新显示用的时间；模组时间仍按原样写进会话。 */

@@ -19,6 +19,11 @@ export const WEBUI_RECONNECT_MAX_MS = 15000
 /** 连续失败达到此次数后停止自动重连，等待用户显式重试。 */
 export const WEBUI_RECONNECT_MAX_ATTEMPTS = 8
 export const WEBUI_EDITOR_CLOCK_CAPABILITY = 'editor.clock'
+export const WEBUI_EDITOR_CLOCK_V2_CAPABILITY = 'editor.clock.v2'
+/** v1 控制/样本的时钟标识。 */
+export const WEBUI_CLOCK_EDITOR = 'editor'
+/** v2 控制/样本的时钟标识；仅在协商 `editor.clock.v2` 后发送。 */
+export const WEBUI_CLOCK_EDITOR_V2 = 'editor-v2'
 
 /** 消息类型常量（服务端权威）。 */
 export const WEBUI_MESSAGE = {
@@ -43,6 +48,7 @@ export const WEBUI_MESSAGE = {
   editorSyncTime: 'editor.syncTime',
   editorPause: 'editor.pause',
   editorStop: 'editor.stop',
+  editorAck: 'editor.ack',
   editorPreviewConfig: 'editor.previewConfig',
   playbackState: 'playback.state',
   previewStats: 'preview.stats',
@@ -132,6 +138,63 @@ export interface EditorAckPayload {
   revision?: number
   reason?: string
   issues?: string[]
+  /** v2 播放标识；初始静态定位/终止后可能为空。 */
+  playbackId?: string | null
+  epoch?: number | null
+  /** 成功后的脚本绝对秒（暂停回执为停住的秒数）。 */
+  time?: number
+  state?: EditorPlaybackStateName
+}
+
+/** `editor.ack.state` 的所有者状态。 */
+export type EditorPlaybackStateName = 'idle' | 'playing' | 'paused' | 'ended'
+
+/** v2 控制与样本共有的线上字段。 */
+export interface EditorClockV2Fields {
+  clock: typeof WEBUI_CLOCK_EDITOR_V2
+  documentId: string
+  revision: number
+}
+
+/** `editor.play` 开播：`end: null` 表示无限内容且无显式范围。 */
+export interface EditorPlayStartRequest extends EditorClockV2Fields {
+  mode: 'start'
+  playbackId: string
+  start: number
+  end: number | null
+}
+
+/** `editor.play` 续播：保留本轮上限与实际暂停位置，不重新 seek。 */
+export interface EditorPlayResumeRequest extends EditorClockV2Fields {
+  mode: 'resume'
+  playbackId: string
+  epoch: number
+}
+
+/** `editor.pause`：冻结实际播放头，不 seek。 */
+export interface EditorPauseRequest extends EditorClockV2Fields {
+  playbackId: string
+  epoch: number
+}
+
+/** `editor.seek`：初始静态定位使用 `playbackId: null`、`epoch: null`。 */
+export interface EditorSeekV2Request extends EditorClockV2Fields {
+  playbackId: string | null
+  epoch: number | null
+  time: number
+}
+
+/** `editor.stop`：结束本轮并归零；可继续显示第 0 帧。 */
+export interface EditorStopRequest extends EditorClockV2Fields {
+  playbackId: string
+  epoch: number
+}
+
+/** `editor.syncTime`：无回执样本，可合并/丢弃。 */
+export interface EditorSyncTimeV2Request extends EditorClockV2Fields {
+  playbackId: string
+  epoch: number
+  time: number
 }
 
 /** `editor.pushScript` 回执解析结果（`ok` 只代表服务端接受，不代表已出帧）。 */
@@ -161,6 +224,13 @@ export interface PreviewConfigResult {
 export interface PlaybackStatePayload {
   time: number
   playing: boolean
+  /** v2 所有者状态补充字段；v1 推送只有 `time` / `playing`。 */
+  clock?: string
+  documentId?: string
+  revision?: number
+  playbackId?: string | null
+  epoch?: number | null
+  state?: EditorPlaybackStateName
 }
 
 export interface ErrorPayload {

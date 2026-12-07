@@ -25,6 +25,7 @@ import type { DocBinding } from './binding.ts'
 import { cloneJson } from './json.ts'
 import { parseDoc } from './parse.ts'
 import { serializeDoc, serializeForPreview } from './serialize.ts'
+import { contentExtentOf } from './store.ts'
 import type { DocStore } from './store.ts'
 import type { DocIssue, JsonObject, JsonValue, PreviewSyncState, PreviewSyncStatus } from './types.ts'
 
@@ -56,6 +57,40 @@ export interface PushScriptResult {
   issues?: string[]
 }
 
+/**
+ * 一次成功推送的预览快照。
+ *
+ * 范围在推送成功时用**实际 payload** 计算一次（含预览裁剪 / 忽略轨道），
+ * 后续 v2 开播直接采用，避免用最新编辑草稿或每次播放重新解析。
+ */
+export interface PreviewScriptSnapshot {
+  documentId: string
+  revision: number
+  /** 实际成功推送内容的有限末端（秒）；无限 / 无有限内容时为 `null`。 */
+  contentEnd: number | null
+  /** 实际成功推送内容是否无限（宏观循环或永不结束片段）。 */
+  infinite: boolean
+}
+
+/**
+ * 文档工作流承接 v2 预览的端口（由宿主实现，`DocIo` 只调用）。
+ *
+ * 断开 / 旧模组时宿主决定回退；`start` / `restore` 只在推送成功后调用。
+ */
+export interface DocumentPreviewPort {
+  /** 打开 / 新建 / 首推成功后：按快照范围从 `start` 起播（有限空区间不发送 play）。 */
+  start(snapshot: PreviewScriptSnapshot): Promise<void>
+  /** 连接重推成功后：定位到 `time`，`play` 时按快照开新轮。 */
+  restore(snapshot: PreviewScriptSnapshot, time: number, play: boolean): Promise<void>
+  /**
+   * 定位预览（v2 有活动轮次用轮次身份，否则静态身份）。
+   *
+   * `documentId` 是发起定位时的活跃文档身份：宿主在握手 / 推送排空后复核，
+   * 期间换文档（含同路径重开）时旧定位作废，不得作用到新文档或写入新状态。
+   */
+  seek(time: number, documentId?: string): Promise<void>
+}
+
 /** 传输层能力（与主模组 `script.*` / `editor.*` 消息一一对应）。 */
 export interface DocTransport {
   load(path: string): Promise<{ path: string; doc: JsonValue }>
@@ -75,6 +110,12 @@ export interface DocTransport {
    * 声明后回执缺字段视为「模组不支持此同步」，前端不宣告成功。
    */
   readonly documentSync?: boolean
+  /**
+   * v2 预览承接（可选）；缺省时打开 / 新建仍走 `seek(0)` + `play()` 旧路径。
+   *
+   * 端口只在推送成功后由本模块调用；握手、能力选择与旧模组回退由宿主负责。
+   */
+  readonly previewPort?: DocumentPreviewPort
   newScript(): Promise<{ path: string; doc: JsonValue }>
   /** 可选：开发期示例模板；存在时首次新建优先使用它。 */
   newTemplate?(): Promise<JsonValue>
@@ -259,6 +300,8 @@ export class DocIo {
   private documentId: string | null = null
   /** 最近一次服务端确认的身份；未确认 / 已切换时为 `null`。 */
   private pushedIdentity: { documentId: string; revision: number } | null = null
+  /** 最近一次成功推送的实际 payload 范围快照（身份切换即清空）。 */
+  private pushedSnapshot: PreviewScriptSnapshot | null = null
   /** 会话代际：切换文档后旧推送回执不得再写状态 / seek / play。 */
   private pushGeneration = 0
   /** 打开 / 新建请求序号：最新发起的请求独占发布与预览启动。 */
@@ -303,6 +346,11 @@ export class DocIo {
   /** 当前活跃文档身份（未打开为 `null`）。 */
   currentDocumentId(): string | null {
     return this.documentId
+  }
+
+  /** 最近一次成功推送的快照（含按实际 payload 算出的本轮范围）；切换文档后为 `null`。 */
+  previewSnapshot(): PreviewScriptSnapshot | null {
+    return this.pushedSnapshot === null ? null : { ...this.pushedSnapshot }
   }
 
   /** 打开：load → parseDoc → 绑定 → 指纹 → 推送 → seek(0) → play。 */
@@ -608,6 +656,7 @@ export class DocIo {
     this.pushTimer = undefined
     this.documentId = null
     this.pushedIdentity = null
+    this.pushedSnapshot = null
     this.store.derived.previewSync = null
     const queued = this.pushQueue.splice(0)
     for (const entry of queued) {
@@ -639,6 +688,28 @@ export class DocIo {
     }
     if (!pushed.ok) {
       return { ok: false, unavailable: true, reason: pushed.reason ?? 'unknown' }
+    }
+    const previewPort = this.transport.previewPort
+    if (previewPort !== undefined) {
+      const snapshot = this.pushedSnapshot
+      // 推送已换文档 / 快照失效：不得回退到旧 transport.seek/play 作用到新文档。
+      if (snapshot === null || snapshot.documentId !== documentId) {
+        return { ok: false, unavailable: true, reason: '文档已切换，旧预览启动已取消' }
+      }
+      try {
+        await previewPort.start(snapshot)
+      } catch (error) {
+        return {
+          ok: false,
+          unavailable: false,
+          error: `自动播放失败: ${error instanceof Error ? error.message : String(error)}`,
+        }
+      }
+      // 端口内部已按最新成功快照承接；期间同文档 update 成功不算预览启动失败。
+      if (!this.isCurrentRequest(request) || !this.isLive(generation, documentId)) {
+        return { ok: false, unavailable: true, reason: '文档已切换，旧预览启动已取消' }
+      }
+      return { ok: true }
     }
     try {
       await this.transport.seek(0)
@@ -680,6 +751,7 @@ export class DocIo {
     this.pushTimer = undefined
     this.documentId = nextDocumentId()
     this.pushedIdentity = null
+    this.pushedSnapshot = null
     this.store.derived.previewSync = null
     const queued = this.pushQueue.splice(0)
     for (const entry of queued) {
@@ -816,7 +888,9 @@ export class DocIo {
       }
     }
 
+    const extent = contentExtentOf(payload)
     this.pushedIdentity = { documentId, revision }
+    this.pushedSnapshot = { documentId, revision, ...extent }
     this.store.markPreviewPushed(this.now())
     this.recordSync(documentId, revision, 'ready', undefined, result.issues)
     return {

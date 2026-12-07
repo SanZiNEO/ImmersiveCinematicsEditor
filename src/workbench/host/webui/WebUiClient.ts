@@ -46,6 +46,8 @@ export interface WebUiClientOptions {
 interface PendingRequest {
   resolve: (value: unknown) => void
   reject: (error: Error) => void
+  /** 可选：回执外层 `type` 必须匹配（`error` 仍按失败回执处理）；缺省保持旧行为。 */
+  expectedType?: string
 }
 
 export class WebUiClient {
@@ -109,13 +111,17 @@ export class WebUiClient {
     }
   }
 
-  /** 发请求；未连接立即 reject，回执按 `id` 匹配。 */
-  request<T>(type: string, data: unknown = {}): Promise<T> {
+  /**
+   * 发请求；未连接立即 reject，回执按 `id` 匹配。
+   * `expectedType` 可选：要求回执外层 `type` 匹配（`error` 仍作为失败回执）。
+   */
+  request<T>(type: string, data: unknown = {}, expectedType?: string): Promise<T> {
     const { promise, resolve, reject } = Promise.withResolvers<T>()
     const id = String(this.nextRequestId++)
     this.pending.set(id, {
       resolve: (value) => resolve(value as T),
       reject,
+      ...(expectedType === undefined ? {} : { expectedType }),
     })
     try {
       this.sendEnvelope({ type, data, id })
@@ -355,7 +361,9 @@ export class WebUiClient {
         if (pending !== undefined) {
           this.pending.delete(parsed.id)
           if (parsed.type === WEBUI_MESSAGE.error) pending.reject(new Error(errorText(parsed.data)))
-          else pending.resolve(parsed.data)
+          else if (pending.expectedType !== undefined && parsed.type !== pending.expectedType) {
+            pending.reject(new Error(`webui 回执类型错误：期望 ${pending.expectedType}，收到 ${parsed.type}`))
+          } else pending.resolve(parsed.data)
         }
       }
       this.dispatch(parsed.type, parsed.data)

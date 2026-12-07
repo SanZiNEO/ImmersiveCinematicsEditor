@@ -60,9 +60,54 @@ export interface EditorPreviewClockPort {
   pause(time: number): Promise<void>
 }
 
+/** v2 播放身份：当前文档与已成功接受的安全整数修订。 */
+export interface EditorPlaybackDocument {
+  documentId: string
+  revision: number
+}
+
+/** v2 播放轮次：编辑器生成 `playbackId`，每次转换由成功 ACK 更新 `epoch`。 */
+export interface EditorPlaybackRound extends EditorPlaybackDocument {
+  playbackId: string
+  epoch: number
+}
+
+/** v2 播放位置：初始静态定位允许空轮次标识。 */
+export interface EditorPlaybackPosition extends EditorPlaybackDocument {
+  playbackId: string | null
+  epoch: number | null
+}
+
+/** v2 播放状态（命令 ACK 与 `playback.state` 的所有者状态共用）。 */
+export interface EditorPlaybackState extends EditorPlaybackPosition {
+  /** 脚本绝对秒。 */
+  time: number
+  state: 'idle' | 'playing' | 'paused' | 'ended'
+}
+
+/**
+ * 编辑器时钟 v2：开播/续播/暂停/定位/停止都必须收到匹配的 `editor.ack`；
+ * `sync` 是无可回执样本，可丢弃或合并。
+ */
+export interface EditorPreviewClockV2Port {
+  start(request: EditorPlaybackDocument & { playbackId: string; start: number; end: number | null }): Promise<EditorPlaybackState>
+  resume(request: EditorPlaybackRound): Promise<EditorPlaybackState>
+  pause(request: EditorPlaybackRound): Promise<EditorPlaybackState>
+  seek(request: EditorPlaybackPosition & { time: number }): Promise<EditorPlaybackState>
+  stop(request: EditorPlaybackRound): Promise<EditorPlaybackState>
+  sync(request: EditorPlaybackRound & { time: number }): void
+  /** 只订阅 v2 `playback.state`（不是常规帧/状态订阅，也不当命令 ACK）。 */
+  subscribe(listener: (state: EditorPlaybackState) => void): () => void
+}
+
 /** 预览流服务（宿主实现，面板只读）。 */
 export interface PreviewServicePort {
   connected(): boolean
+  /**
+   * 当前连接是否已完成 `hello_ack` 握手。
+   * 自动播放/同步门控必须等它为真（或 `waitForHelloAck()`）后再选播放端口。
+   */
+  playbackReady?(): boolean
   stats(): PreviewStats | null
   playback(): PlaybackState
   /** 最近一帧到达时间（毫秒时间戳）；从未收到为 `null`。 */
@@ -78,6 +123,8 @@ export interface PreviewServicePort {
   stop(): void
   /** 模组声明支持编辑器时钟后可用。 */
   editorClock?(): EditorPreviewClockPort | null
+  /** 协商 `editor.clock.v2` 后可用；握手前返回 `null`。 */
+  editorClockV2?(): EditorPreviewClockV2Port | null
   /** 只读连接状态与可读原因（可选；缺失时面板回落到 `connected()`）。 */
   connection?(): { status: string; reason: string | null }
   /** 显式重试连接（可选；退避停止/缺 token 后由用户触发）。 */

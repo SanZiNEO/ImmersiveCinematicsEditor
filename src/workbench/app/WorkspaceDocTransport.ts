@@ -9,7 +9,7 @@
  * 这样「编辑器是固定格式脚本生成器」成立：文件的读写不需要游戏参与，
  * 只有「把脚本推给游戏播放」「看游戏产生的画面」才需要模组。
  */
-import type { DocTransport, PushScriptResult, PushSyncRequest } from '../../core/doc/io.ts'
+import type { DocTransport, DocumentPreviewPort, PushScriptResult, PushSyncRequest } from '../../core/doc/io.ts'
 import type { JsonObject, JsonValue } from '../../core/doc/types.ts'
 import type { ServerValidateResult, ValidationTransport } from '../../core/doc/validate.ts'
 import type { FileDialogPort, WorkspacePort } from '../api/host.ts'
@@ -32,6 +32,8 @@ export interface WorkspaceDocTransportOptions {
   files?: Pick<FileDialogPort, 'readText'>
   /** 预览通道；`null` = 纯离线（只看文件，不推预览）。 */
   preview?: WorkspacePreviewBridge | null
+  /** v2 文档工作流承接端口（握手 / 能力选择 / 旧模组回退由宿主实现）。 */
+  previewPort?: DocumentPreviewPort
 }
 
 /** 未连游戏时的固定原因（不伪造成功）。 */
@@ -48,11 +50,13 @@ export class WorkspaceDocTransport implements DocTransport, ValidationTransport 
   private readonly workspace: WorkspacePort
   private readonly files: Pick<FileDialogPort, 'readText'> | null
   private readonly preview: WorkspacePreviewBridge | null
+  readonly previewPort: DocumentPreviewPort | undefined
 
   constructor(options: WorkspaceDocTransportOptions) {
     this.workspace = options.workspace
     this.files = options.files ?? null
     this.preview = options.preview ?? null
+    this.previewPort = options.previewPort
   }
 
   /** 文件侧始终可用；预览侧取决于游戏是否运行。 */
