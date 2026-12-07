@@ -65,7 +65,7 @@ const STORAGE_ROOT_FILES = new Set(['preferences.json', 'layout.json', 'window-s
 const STORAGE_NAMESPACES = ['themes', 'drafts']
 
 const APPEARANCES = new Set(['dark', 'light', 'high-contrast'])
-const MENU_GROUPS = ['file', 'edit', 'view', 'help']
+const MENU_GROUPS = ['file', 'edit', 'view', 'plugins', 'help']
 
 const DIST_ROOT = path.join(__dirname, '..', 'dist')
 const PRELOAD_PATH = path.join(__dirname, 'preload.cjs')
@@ -84,7 +84,10 @@ let windowStateAdapter = null
 let updater = null
 /** 03：安装前守卫的挂起请求（等渲染层 UnsavedGuard 走完 close 流程）。 */
 let pendingInstall = null
-/** 本机 MCP 自动化传输：仅在 IC_EDITOR_AUTOMATION=1 / 非空 IC_EDITOR_TOKEN 时创建。 */
+/**
+ * 本机 MCP 服务传输：随应用常驻（页面握手先注册）；监听由界面启停，
+ * IC_EDITOR_AUTOMATION=1 / 非空 IC_EDITOR_TOKEN 仍保留自动启动入口。
+ */
 let automationTransport = null
 
 /** 经 file 对话框 / 最近项目批准过的路径（shell 端口白名单）。 */
@@ -1233,6 +1236,78 @@ function handleMain(channel, handler) {
   })
 }
 
+// ── 本机 MCP 服务控制（Issue #7）───────────────────────────
+//
+// host.mcp 与 host.automation 独立：automation 只负责页面回执，
+// mcp 负责启停、真实监听元数据与可复制的 stdio 客户端配置。
+
+const MCP_CLIENT_SERVER_NAME = 'ic-editor'
+
+/** 传输未创建（理论上只在 whenReady 之前）时的安全状态。 */
+function mcpStoppedStatus() {
+  return { state: 'stopped', host: null, port: null, pid: null, ready: false }
+}
+
+function mcpStatus() {
+  return automationTransport !== null ? automationTransport.status() : mcpStoppedStatus()
+}
+
+/** 打包后 stdio 包随 extraResources 放到 resources/mcp；开发时直接用仓库里的 tool/mcp。 */
+function mcpStdioRoot() {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'mcp')
+    : path.join(__dirname, '..', 'tool', 'mcp')
+}
+
+/**
+ * 复用现有 stdio 包入口；依赖缺失时如实拒绝，不给出跑不起来的配置。
+ * 运行命令用编辑器自身的 Electron 二进制（ELECTRON_RUN_AS_NODE=1），
+ * 不依赖用户另装 Node。
+ */
+function mcpStdioEntry() {
+  const root = mcpStdioRoot()
+  const entry = path.join(root, 'index.js')
+  if (!fs.existsSync(entry)) {
+    throw new Error(app.isPackaged
+      ? `安装包缺少 MCP stdio 入口：${entry}`
+      : `MCP stdio 入口缺失：${entry}`)
+  }
+  const missing = []
+  for (const dependency of ['@modelcontextprotocol/sdk', 'zod']) {
+    const manifest = path.join(root, 'node_modules', ...dependency.split('/'), 'package.json')
+    if (!fs.existsSync(manifest)) missing.push(dependency)
+  }
+  if (missing.length > 0) {
+    throw new Error(app.isPackaged
+      ? `安装包缺少 MCP stdio 依赖：${missing.join('、')}`
+      : `MCP stdio 依赖缺失：${missing.join('、')}；请在 tool/mcp 执行 npm install`)
+  }
+  return entry
+}
+
+/** 成功返回 JSON 字符串；未运行或资源缺失时 reject，由界面展示原因。 */
+function mcpClientConfig() {
+  if (automationTransport === null) throw new Error('MCP 服务不可用')
+  const connection = automationTransport.connection()
+  if (connection === null) throw new Error('MCP 服务未运行，请先启动服务')
+  const entry = mcpStdioEntry()
+  const config = {
+    mcpServers: {
+      [MCP_CLIENT_SERVER_NAME]: {
+        command: process.execPath,
+        args: [entry],
+        env: {
+          ELECTRON_RUN_AS_NODE: '1',
+          IC_EDITOR_URL: `http://${connection.host}:${connection.port}`,
+          IC_EDITOR_TOKEN: connection.token,
+        },
+      },
+    },
+  }
+  // 配置含令牌，只交给界面复制；不写日志、不落盘。
+  return JSON.stringify(config, null, 2)
+}
+
 // ── 更新安装守卫（03） ──────────────────────────────────────
 
 /** 结束挂起的安装请求；没有挂起时返回 false。 */
@@ -1272,9 +1347,9 @@ async function requestInstallFromRenderer() {
 
 function menuGroupLabels() {
   if (process.platform === 'darwin' && preferencesLanguage() === 'en_us') {
-    return { file: 'File', edit: 'Edit', view: 'View', help: 'Help' }
+    return { file: 'File', edit: 'Edit', view: 'View', plugins: 'Plugins', help: 'Help' }
   }
-  return { file: '文件', edit: '编辑', view: '视图', help: '帮助' }
+  return { file: '文件', edit: '编辑', view: '视图', plugins: '插件', help: '帮助' }
 }
 
 function sanitizeMenuItems(input) {
@@ -1503,6 +1578,13 @@ function registerIpcHandlers() {
 
   // 版本：唯一版本 IPC 通道；03 的 updates.version() 复用本通道，不另开第二条。
   handleMain('app:version', () => app.getVersion())
+
+  // ── 本机 MCP 服务（Issue #7） ────────────────────────────
+  // 固定四条 IPC，与 workbench.mcp 一一对应；独立于 automation 端口。
+  handleMain('mcp:status', () => mcpStatus())
+  handleMain('mcp:start', () => automationTransport !== null ? automationTransport.start() : mcpStoppedStatus())
+  handleMain('mcp:stop', () => automationTransport !== null ? automationTransport.stop() : mcpStoppedStatus())
+  handleMain('mcp:clientConfig', () => mcpClientConfig())
 
   // ── 自动更新（03） ────────────────────────────────────────
   // 状态推送走 sendToMain；渲染层订阅时再用 updates:state 拉一次当前态。
@@ -2030,21 +2112,27 @@ app.whenReady().then(() => {
   if (!singleInstanceLock) return
   Menu.setApplicationMenu(null)
   installSecurity()
-  registerIpcHandlers()
-  approveRecentProjectPaths()
 
-  // 本机 MCP 自动化：先注册 IPC 再建窗口，避免页面 preload 的 install 先于监听。
-  // IC_EDITOR_TOKEN 只作显式启动信号；HTTP 凭证始终是 transport 内每实例随机 Bearer。
+  // 本机 MCP 服务：传输常驻，页面握手 IPC 在创建窗口前注册，
+  // 因此已在运行的 renderer 先 install 再点击启动也能得到 ready。
+  // 调试环境变量保留自动启动入口；HTTP 凭证始终是 transport 内每实例随机 Bearer。
+  automationTransport = createAutomationTransport({
+    userDataDir: userDataDir(),
+    isTrustedSender: (event) => isMainSender(event),
+  })
   if (isAutomationEnabled()) {
-    const transport = createAutomationTransport({
-      userDataDir: userDataDir(),
-      isTrustedSender: (event) => isMainSender(event),
-    })
-    automationTransport = transport
-    transport.start().catch((error) => {
+    // start() 把 listen 失败收进 McpStatus；这里转成 stderr，保留调试自动启动的可见性。
+    automationTransport.start().then((mcpState) => {
+      if (mcpState.state === 'error') {
+        console.error('[automation] 启动本机 MCP 服务失败', mcpState.error ?? '未知错误')
+      }
+    }).catch((error) => {
       console.error('[automation] 启动本机 MCP 服务失败', error)
     })
   }
+
+  registerIpcHandlers()
+  approveRecentProjectPaths()
 
   applyApplicationMenu()
   createWindow()
@@ -2063,7 +2151,7 @@ app.on('before-quit', () => {
 
 app.on('will-quit', () => {
   if (automationTransport !== null) {
-    automationTransport.stop()
+    automationTransport.dispose()
     automationTransport = null
   }
   if (updater !== null) {

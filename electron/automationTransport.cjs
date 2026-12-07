@@ -50,7 +50,7 @@ function isRequestId(value) {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
-/** 显式开启：IC_EDITOR_AUTOMATION=1，或非空 IC_EDITOR_TOKEN（只作启动信号）。 */
+/** 显式自动启动：IC_EDITOR_AUTOMATION=1，或非空 IC_EDITOR_TOKEN（只作启动信号）。 */
 function isAutomationEnabled(env = process.env) {
   if (env.IC_EDITOR_AUTOMATION === '1') return true
   return typeof env.IC_EDITOR_TOKEN === 'string' && env.IC_EDITOR_TOKEN.trim() !== ''
@@ -63,6 +63,15 @@ function parsePort(raw) {
   if (!/^[0-9]{1,5}$/.test(text)) return 0
   const port = Number(text)
   return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : 0
+}
+
+/** 可展示的失败文本；listen / 描述发布错误不会带 token。 */
+function describeFailure(error) {
+  if (error instanceof Error && typeof error.message === 'string' && error.message.trim() !== '') {
+    return error.message
+  }
+  if (typeof error === 'string' && error.trim() !== '') return error
+  return '未知错误'
 }
 
 function errorEnvelope(requestId, code, message) {
@@ -201,7 +210,15 @@ function createAutomationTransport(options) {
   let server = null
   let startingServer = null
   let port = 0
-  let started = false
+  /** 服务生命周期：只由 start / stop 驱动；ready 是页面握手，独立于监听。 */
+  let state = 'stopped'
+  let lastError = null
+  /** 代次：stop 会作废正在进行的 start，避免 listen 间隙里启停互踩。 */
+  let lifecycleGeneration = 0
+  let startPromise = null
+  /** stop 时用来让尚未完成的 listen Promise 立即收尾。 */
+  let cancelStart = null
+  let disposed = false
   let descriptorPublished = false
   let descriptorTempPath = null
 
@@ -557,10 +574,38 @@ function createAutomationTransport(options) {
     ipcMain.removeListener('automation:reply', onReply)
   }
 
-  async function start() {
-    if (started) return
-    started = true
-    registerIpc()
+  /** 清空套接字并关闭给定 server；身份由调用方判断，避免误关新实例。 */
+  function closeServer(target) {
+    if (target === null) return
+    try {
+      if (typeof target.closeAllConnections === 'function') target.closeAllConnections()
+      target.close()
+    } catch {
+      // 尚未进入 listening 或已关闭。
+    }
+  }
+
+  function clearDescriptor() {
+    if (!descriptorPublished && descriptorTempPath === null) return
+    descriptorPublished = false
+    try {
+      fs.unlinkSync(descriptorPath)
+    } catch {
+      // 描述可能尚未发布或已被外部清理；不删除目录，也不碰其他实例文件。
+    }
+    if (descriptorTempPath !== null) {
+      try {
+        fs.unlinkSync(descriptorTempPath)
+      } catch {
+        // 临时文件可能已被发布流程清理。
+      }
+      descriptorTempPath = null
+    }
+  }
+
+  async function runStart(generation) {
+    state = 'starting'
+    lastError = null
 
     const instanceServer = http.createServer((req, res) => {
       void handleRequest(req, res)
@@ -575,8 +620,10 @@ function createAutomationTransport(options) {
     })
     instanceServer.on('clientError', onClientError)
 
+    let listenError = null
     try {
       await new Promise((resolve, reject) => {
+        cancelStart = (error) => reject(error)
         const onError = (error) => reject(error)
         instanceServer.once('error', onError)
         instanceServer.listen(
@@ -588,65 +635,100 @@ function createAutomationTransport(options) {
         )
       })
     } catch (error) {
-      unregisterIpc()
-      started = false
-      startingServer = null
-      try {
-        instanceServer.close()
-      } catch {
-        // 未监听成功的 server 关闭可能抛错，忽略。
+      listenError = error
+    }
+    cancelStart = null
+    if (startingServer === instanceServer) startingServer = null
+
+    // 失败或被 stop() 抢先：不再对外提供监听，也不留下半成品描述。
+    if (listenError !== null || generation !== lifecycleGeneration) {
+      closeServer(instanceServer)
+      if (generation === lifecycleGeneration) {
+        state = 'error'
+        lastError = describeFailure(listenError)
       }
-      throw error
+      return
     }
 
     const address = instanceServer.address()
     port = isPlainObject(address) && typeof address.port === 'number' ? address.port : 0
     server = instanceServer
-    startingServer = null
+    state = 'running'
     server.on('error', (error) => {
       logger.error('[automation] HTTP 服务错误', error)
     })
 
-    // stop() 可能在 listen 的异步间隙先执行；这时不再发布描述，直接收尾。
-    if (!started) {
-      try {
-        instanceServer.close()
-      } catch {
-        // 已关闭。
-      }
-      server = null
-      port = 0
-      return
-    }
-
     try {
       await publishDescriptor()
     } catch (error) {
-      if (started) logger.error('[automation] 发布发现描述失败', error)
+      if (generation === lifecycleGeneration) logger.error('[automation] 发布发现描述失败', error)
     }
-    if (!started) {
-      // 发布期间被关闭：不让描述残留。
-      if (descriptorPublished) {
-        descriptorPublished = false
-        try {
-          fs.unlinkSync(descriptorPath)
-        } catch {
-          // 已被清理。
-        }
-      }
+    // 发布期间被 stop()：不让描述残留。
+    if (generation !== lifecycleGeneration) {
+      clearDescriptor()
       return
     }
     // 只记录地址与描述路径，token 永不进日志。
     logger.info(`[automation] 监听 ${LOOPBACK_HOST}:${port}；发现描述 ${descriptorPath}`)
   }
 
-  /** 同步清理：关闭 socket / IPC 监听，并只删除本实例自己的发现描述。 */
+  /**
+   * 启动服务并等待真实 listener 就绪。重复调用复用同一次启动；
+   * 失败不抛给 IPC，而是落到 `state: 'error'`，由卡片展示原因。
+   */
+  function start() {
+    if (state === 'running' && server !== null) return Promise.resolve(status())
+    if (startPromise !== null) {
+      // 调用时的代次：只有 stop 会把代次推进，用它区分「stop 在调用之后」。
+      const requestGeneration = lifecycleGeneration
+      const pending = startPromise
+      return pending.then(() => {
+        // stop 发生在本调用之后：不得替调用方重启，如实返回已停止。
+        if (requestGeneration !== lifecycleGeneration) return status()
+        if (state === 'running' && server !== null) return status()
+        // 新的启动已在收尾的间隙里发起：共享同一 Promise，不另开一轮。
+        if (startPromise !== null) return startPromise.then(() => status())
+        // 本调用发出时 stop 已发生（旧一轮仍未收尾）：补齐一次启动。
+        if (state === 'stopped') return start()
+        // 同一轮的失败结果对所有并发调用一致。
+        return status()
+      })
+    }
+    // 只有 stop / dispose 推进代次；新启动沿用当前代次，便于失败原因判定。
+    const generation = lifecycleGeneration
+    const promise = runStart(generation).then(
+      () => status(),
+      (error) => {
+        // stop 已终止这一轮时，不再用上轮的意外异常覆盖已停止状态。
+        if (generation === lifecycleGeneration) {
+          state = 'error'
+          lastError = describeFailure(error)
+          port = 0
+        }
+        return status()
+      },
+    )
+    startPromise = promise
+    void promise.then(() => {
+      if (startPromise === promise) startPromise = null
+    })
+    return promise
+  }
+
+  /** 同步清理：关闭监听，让在途请求如实失败；页面握手保留，便于原地重启。 */
   function stop() {
-    if (!started && server === null) return
-    started = false
-    unregisterIpc()
-    failAllPending('transport_stopped', '编辑器自动化服务已停止，原请求未得到回执')
-    detach()
+    lifecycleGeneration += 1
+    const hadActivity = state !== 'stopped' || server !== null || startingServer !== null
+    state = 'stopped'
+    lastError = null
+    if (hadActivity) {
+      failAllPending('transport_stopped', '编辑器自动化服务已停止，原请求未得到回执')
+    }
+    if (cancelStart !== null) {
+      const cancel = cancelStart
+      cancelStart = null
+      cancel(new Error('start cancelled'))
+    }
     for (const socket of sockets) {
       try {
         socket.destroy()
@@ -656,45 +738,68 @@ function createAutomationTransport(options) {
     }
     sockets.clear()
     if (startingServer !== null) {
-      try {
-        startingServer.close()
-      } catch {
-        // 尚未进入 listening 或已关闭。
-      }
+      closeServer(startingServer)
       startingServer = null
     }
     if (server !== null) {
-      try {
-        if (typeof server.closeAllConnections === 'function') server.closeAllConnections()
-        server.close()
-      } catch {
-        // 关闭失败不影响进程退出。
-      }
+      closeServer(server)
       server = null
     }
-    if (descriptorPublished || descriptorTempPath !== null) {
-      descriptorPublished = false
-      try {
-        fs.unlinkSync(descriptorPath)
-      } catch {
-        // 描述可能尚未发布或已被外部清理；不删除目录，也不碰其他实例文件。
-      }
-      if (descriptorTempPath !== null) {
-        try {
-          fs.unlinkSync(descriptorTempPath)
-        } catch {
-          // 临时文件可能已被发布流程清理。
-        }
-        descriptorTempPath = null
-      }
-    }
+    clearDescriptor()
     port = 0
+    return status()
   }
+
+  /** 进程退出：停服务并卸下 IPC 监听；之后不再应答页面握手。 */
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    stop()
+    unregisterIpc()
+    detach()
+  }
+
+  /** 固定契约的 McpStatus：host/port 来自实际 listener，ready 来自页面握手。 */
+  function status() {
+    const address = server !== null ? server.address() : null
+    const listening = state === 'running' && isPlainObject(address)
+    const host = listening && typeof address.address === 'string' ? address.address : null
+    const actualPort = listening && typeof address.port === 'number' ? address.port : null
+    const rendererReady = ready && webContents !== null && !webContents.isDestroyed()
+    const out = {
+      state,
+      host,
+      port: actualPort,
+      pid: state === 'running' && server !== null ? process.pid : null,
+      ready: rendererReady,
+    }
+    if (state === 'error' && lastError !== null) out.error = lastError
+    return out
+  }
+
+  /** 运行中的连接信息（含 token）；未运行时返回 null。只供主进程组装客户端配置。 */
+  function connection() {
+    const address = server !== null ? server.address() : null
+    if (state !== 'running' || !isPlainObject(address) || typeof address.port !== 'number') return null
+    return {
+      host: typeof address.address === 'string' ? address.address : LOOPBACK_HOST,
+      port: address.port,
+      path: CALL_PATH,
+      token,
+    }
+  }
+
+  // 页面握手与 HTTP 监听解耦：页面先安装 handler（automation:ready），
+  // 之后才点击启动时也能立即拿到 ready。
+  registerIpc()
 
   return {
     attach,
     start,
     stop,
+    dispose,
+    status,
+    connection,
     /** 供主进程诊断（不暴露 token / 描述路径）。 */
     stats: () => ({ listening: server !== null, pending: pending.size, ready }),
   }

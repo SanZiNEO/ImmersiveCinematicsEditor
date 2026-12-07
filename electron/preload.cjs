@@ -188,8 +188,17 @@ const workbench = {
   // WebUI 握手 token：异步取（主进程每次重读 token 文件，支持令牌轮换）；返回 Promise。
   webuiToken: () => ipcRenderer.invoke('webui:token'),
 
+  // 本机 MCP 服务控制（Issue #7）：独立于 automation 端口，
+  // 形状固定为 status / start / stop / clientConfig，均由主进程校验主窗口来源。
+  mcp: {
+    status: () => ipcRenderer.invoke('mcp:status'),
+    start: () => ipcRenderer.invoke('mcp:start'),
+    stop: () => ipcRenderer.invoke('mcp:stop'),
+    clientConfig: () => ipcRenderer.invoke('mcp:clientConfig'),
+  },
+
   // 本机 MCP 自动化：安装业务 handler（接收请求信封、返回响应信封，允许 Promise）。
-  // 未开启 IC_EDITOR_AUTOMATION / IC_EDITOR_TOKEN 时主进程没有监听，但桥保持同形。
+  // 服务未启动时主进程没有监听，但桥保持同形；启动入口见上方 mcp 命名空间。
   automation: {
     install: (handler) => installAutomationHandler(handler),
     // 独占创建脚本：true = 已创建；false 只表示目标已存在；失败直接 reject。

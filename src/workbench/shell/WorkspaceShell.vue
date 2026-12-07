@@ -29,6 +29,7 @@ import SettingsDialog from './SettingsDialog.vue'
 import OnboardingDialog from './OnboardingDialog.vue'
 import PreferencesJsonDialog from './PreferencesJsonDialog.vue'
 import ShowPanelDialog from './ShowPanelDialog.vue'
+import McpServerDialog from './McpServerDialog.vue'
 import type { ShellActionsPort } from '../api/actions.ts'
 import { SHELL_ACTIONS_SERVICE } from '../api/tokens.ts'
 import { shouldOpenOnboarding } from '../preferences/onboarding.ts'
@@ -53,6 +54,7 @@ const showPanelOpen = ref(false)
 const settingsOpen = ref(false)
 const onboardingOpen = ref(false)
 const preferencesJsonOpen = ref(false)
+const mcpServerOpen = ref(false)
 const settingsSection = ref<string | undefined>(undefined)
 const announcement = ref('')
 
@@ -87,7 +89,8 @@ function keyContext(editable: boolean): KeyContext {
       || showPanelOpen.value
       || settingsOpen.value
       || onboardingOpen.value
-      || preferencesJsonOpen.value,
+      || preferencesJsonOpen.value
+      || mcpServerOpen.value,
   }
 }
 
@@ -158,6 +161,9 @@ onMounted(() => {
     openAbout: () => actions().openSettings('about'),
     backToProject: () => actions().backToProject(),
     openDocumentRename: () => actions().openDocumentRename(),
+    openMcpServer: () => {
+      mcpServerOpen.value = true
+    },
     confirmPendingBake: async (lines) => {
       const files = props.services.get(FILE_DIALOG_PORT)
       if (files === undefined) {
@@ -218,6 +224,7 @@ onBeforeUnmount(() => {
     <OnboardingDialog v-if="onboardingOpen" @close="onboardingOpen = false" />
     <PreferencesJsonDialog v-if="preferencesJsonOpen" @close="preferencesJsonOpen = false" />
     <ShowPanelDialog v-if="showPanelOpen" :page-id="pageId" @close="showPanelOpen = false" />
+    <McpServerDialog v-if="mcpServerOpen" @close="mcpServerOpen = false" />
     <p class="sr-only" aria-live="polite" @keydown.esc="announcement = ''">{{ announcement }}</p>
   </div>
 </template>

@@ -26,5 +26,6 @@ export function createElectronHost(bridge: WorkbenchBridge): HostPort {
     clipboard: bridge.clipboard,
     ...(bridge.automation === undefined ? {} : { automation: bridge.automation }),
     ...(bridge.legacy === undefined ? {} : { legacy: bridge.legacy }),
+    ...(bridge.mcp === undefined ? {} : { mcp: bridge.mcp }),
   }
 }

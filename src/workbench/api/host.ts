@@ -254,6 +254,37 @@ export interface AutomationHostPort {
   createScript?(path: string, text: string): Promise<boolean>
 }
 
+/** 本机 MCP 服务运行状态。 */
+export type McpState = 'stopped' | 'starting' | 'running' | 'error'
+
+/**
+ * 本机 MCP 服务快照。
+ *
+ * `host` / `port` / `pid` 来自实际 listener（未监听时为 `null`）；`ready` 只表示
+ * 当前 renderer 已完成 automation 就绪握手，不根据 listener 是否存在推断。
+ */
+export interface McpStatus {
+  state: McpState
+  host: string | null
+  port: number | null
+  pid: number | null
+  ready: boolean
+  error?: string
+}
+
+/**
+ * 本机 MCP 服务器端口（preload 注入；独立于 `automation`）。
+ *
+ * 只暴露服务生命周期与客户端配置，不暴露 listener / 令牌本身；`clientConfig`
+ * 成功返回 JSON 字符串，失败 reject `Error`。
+ */
+export interface McpHostPort {
+  status(): Promise<McpStatus>
+  start(): Promise<McpStatus>
+  stop(): Promise<McpStatus>
+  clientConfig(): Promise<string>
+}
+
 /** 宿主剪贴板端口：只提供纯文本写入，不暴露系统剪贴板读取。 */
 export interface ClipboardPort {
   writeText(text: string): Promise<void>
@@ -276,6 +307,7 @@ export interface HostPort {
   readonly clipboard: ClipboardPort
   readonly automation?: AutomationHostPort
   readonly legacy?: LegacyMigrationPort
+  readonly mcp?: McpHostPort
 }
 
 /** preload 暴露的桥（`window.workbench`）；渲染进程只能看到这些字段。 */

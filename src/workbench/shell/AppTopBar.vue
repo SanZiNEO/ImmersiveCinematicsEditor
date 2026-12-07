@@ -36,6 +36,7 @@ const MENUS = [
   { id: 'file', labelKey: 'menu.file' },
   { id: 'edit', labelKey: 'menu.edit' },
   { id: 'view', labelKey: 'menu.view' },
+  { id: 'plugins', labelKey: 'menu.plugins' },
   { id: 'help', labelKey: 'menu.help' },
 ] as const
 

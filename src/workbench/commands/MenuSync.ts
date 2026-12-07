@@ -33,7 +33,8 @@ const MENU_ORDER: Readonly<Record<NonNullable<MenuState['menu']>, number>> = {
   file: 0,
   edit: 1,
   view: 2,
-  help: 3,
+  plugins: 3,
+  help: 4,
 }
 
 function translate(i18n: MenuI18n, key: string): string {

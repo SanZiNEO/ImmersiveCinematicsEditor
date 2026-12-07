@@ -62,6 +62,8 @@ export interface ShellCommandDeps {
   backToProject(): Promise<void>
   /** 打开当前文档 id 改名对话框。 */
   openDocumentRename(): void
+  /** 打开本机 MCP 服务器配置卡片。 */
+  openMcpServer(): void
   /**
    * 保存前的未烘焙缓动三选一（06-06 §4.2）。
    *
@@ -426,6 +428,15 @@ export function registerCoreCommands(ctx: PluginContext): void {
     menu: { menu: 'help', group: '1_help', order: 20 },
     run: () => {
       requireDeps().openAbout()
+    },
+  })
+
+  register('plugins.mcpServer', {
+    titleKey: 'cmd.plugins.mcpServer',
+    category: '插件',
+    menu: { menu: 'plugins', group: '1_mcp', order: 10 },
+    run: () => {
+      requireDeps().openMcpServer()
     },
   })
 }

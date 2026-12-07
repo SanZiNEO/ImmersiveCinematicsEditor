@@ -13,6 +13,24 @@ files:
   - example/demo.json
   - electron/**/*
   - package.json
+# 本机 MCP stdio 包随安装包发布（Issue #7）：入口与已安装依赖放到 resources/mcp，
+# 客户端配置用编辑器自身 Electron 二进制以 ELECTRON_RUN_AS_NODE=1 启动。
+# node_modules 单独一条：electron-builder 会过滤源根目录下的 node_modules，
+# 从 node_modules 自身作为 from 才能把依赖真正复制进安装包。
+extraResources:
+  - from: tool/mcp
+    to: mcp
+    filter:
+      - index.js
+      - forward.js
+      - package.json
+  - from: tool/mcp/node_modules
+    to: mcp/node_modules
+    filter:
+      - "**/*"
+# 干净 checkout 直接 npx electron-builder 时先补齐 tool/mcp 依赖；
+# 已安装则跳过，CI 的 release 路径不需要额外步骤。
+beforePack: ./scripts/ensure-mcp-deps.cjs
 asar: true
 compression: maximum
 # Electron 运行时走本地依赖解析（node_modules/electron/dist），不写死构建机绝对路径；

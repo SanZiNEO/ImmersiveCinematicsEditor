@@ -76,7 +76,7 @@ export interface DrawerTabContribution {
 
 /** 菜单位置（命令贡献用）。 */
 export interface MenuPlacement {
-  menu: 'file' | 'edit' | 'view' | 'help'
+  menu: 'file' | 'edit' | 'view' | 'plugins' | 'help'
   group?: string
   order: number
 }
