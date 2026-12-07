@@ -15,6 +15,7 @@ const TOOL_NAMES = [
   'object_edit',
   'object_schema',
   'registry_query',
+  'schema_query',
   'script_list',
   'script_open',
   'script_save',

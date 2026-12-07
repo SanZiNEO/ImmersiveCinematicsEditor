@@ -99,10 +99,38 @@ npm install -g ./ic-editor-mcp-0.1.0.tgz
 | `script_open` | `path`、`create?` | 按工作区相对路径打开脚本；`create` 表示文件不存在时显式新建。返回中的 `documentId` 和版本号由宿主给出。 |
 | `clip_inspect` | `documentId`，且 `clipId` / `clipRef` 二选一 | 按脚本中字面保存的 `clipId` 查找，或按上次查询返回的文档级 `clipRef` 定位。返回类型、起点、时长、对象摘要和命中的稳定地址；同一字面 ID 有歧义时宿主返回候选地址。 |
 | `object_schema` | `documentId`、`clipRef` | 查询该片段允许编辑的字段路径、类型、范围、枚举和关键帧能力，返回 `schemaRevision`。 |
+| `schema_query` | `trackType`、`objectName?`、`clipType?`、`extensionId?`、`fieldPath?` | 只读查询随当前编辑器版本发布的内置 Schema 目录；不需要打开文档、脚本或连接游戏。`trackType` 必填；`objectName` 为脚本 `objects` 中的准确对象键，命中单个字段；`clipType` 纳入对应片段类型注册的字段；`fieldPath` 是路径分段数组（与 `object_schema` 一致），`extensionId` 或完整 `fieldPath` 用于不同扩展之间或扩展与内置字段的同名消歧。返回 `source: "builtin"`、`sourceCommit`、`trackType` 与字段列表；单字段查询在同一回执顶层返回该字段。详见下文“内置 Schema 查询”。 |
 | `object_edit` | `documentId`、`clipRef`、`expectedRevision`、`schemaRevision`、`operations` | 按期望文档版本提交一组原子修改。字段路径必须来自 `object_schema`；`schemaRevision` 是字符串，不能自行拼造。 |
 | `script_save` | `documentId`、`expectedRevision` | 按期望修订保存当前文档。当前参数集不提供单独的首次保存目标参数；首次保存位置由宿主按其工作区规则处理。 |
 | `registry_query` | `kind`、`query?`、`limit?` | 只读查询游戏 registry 快照。`kind` 为 `item` / `block` / `entity_type` / `sound` / `biome` / `dimension` / `structure` / `advancement`；`limit` 为 1..100 的整数，默认 20。返回 `{kind, matches}`。 |
 | `nearby_entities` | `radius?`、`typeId?`、`query?`、`limit?` | 只读查询玩家附近实体。`radius` 为 1..128 的数，默认 32；`typeId` 是 namespaced id（如 `minecraft:zombie`）；`limit` 为 1..100 的整数，默认 20。返回 `{dimension, origin, matches, truncated}`，每项含 `uuid`、`typeId`、`name`、坐标、`distance` 与命令 `selector`。 |
+
+### 内置 Schema 查询
+
+`schema_query` 读取开发期从主模组导出、随编辑器版本提交的生成目录。它不是 `object_schema` 的替代：
+
+- `object_schema` 查询某个已打开片段在当前活动目录下的可编辑视图，需要 `documentId` 和 `clipRef`。
+- `schema_query` 只读查询版本内置目录，可在编辑器已启动、游戏未连接、尚未打开任何脚本时使用。它仍经同一个本机调用桥，因此需要一个运行中的编辑器实例；但不需要文档、片段或工作区。
+- 查询来源固定为随版本发布的生成目录，回执中的 `source` 恒为 `"builtin"`，`sourceCommit` 来自该生成物记录的源提交。Schema 页导入的覆盖目录不改变这里的查询来源。
+- 字段列表回执形状为 `{source: "builtin", sourceCommit, trackType, fields: [...]}`。每项给出 `fieldPath`（与 `object_schema` / `object_edit` 相同的路径分段）、脚本 `objects` 中的准确对象键 `objectKey`（如 `position.x`）、`type`、`default` / `enum` / `min` / `max`、`requires` / `appliesTo` 等约束和关键帧能力。每项约束只在目录声明时返回，未声明的属性不补造；结构体也只暴露目录已声明的成员，不推断。
+- 只给 `trackType`（及可选 `clipType`）返回字段列表，例如 `{"trackType":"CAMERA"}`；用 `objectName`（准确对象键）或 `fieldPath` 收窄到单项，例如 `{"trackType":"CAMERA","fieldPath":["position","x"]}`。省略 `clipType` 表示普通片段；`clipType` 纳入该片段类型注册的字段。
+- 不同扩展的字段彼此同名，或扩展字段与内置字段同名时，用 `extensionId` 或完整 `fieldPath` 消歧；仅给 `extensionId` 时过滤该扩展注册的字段。扩展字段的 `fieldPath` 形如 `["extensions", <extensionId>, ...key]`。
+- 单字段查询在同一回执顶层返回该字段的信息（包括 `fieldPath` 与 `objectKey`），并按声明提供可复制的示例：
+  - `fixedExample`：仅当该字段支持设置固定值（写入 `setValue`），且目录声明了缺省值或该字段是声明枚举时给出；枚举取目录声明的代表值。无缺省值且非枚举的普通字段不伪造值，例如 `AUDIO.sound` 不会给出空串。
+  - `keyframesExample`：仅当字段声明支持关键帧时给出；代表值按声明的类型、枚举和范围选择，不要求该字段有缺省值。声明支持关键帧的事件字符串字段同样给出，空串只演示示例格式，例如 `EVENT.command`。
+  - `struct` 字段不构造示例；事件字段不提供 `fixedExample`（固定值示例仍需 `setValue`），事件记录在没有可用声明值时也不构造 `keyframesExample`。
+
+固定值示例保持脚本中的单个对象键（`position.x` 的目录缺省值为 `0`）：
+
+```json
+{ "objects": { "position.x": { "value": 0 } } }
+```
+
+可关键帧的字段同时给出关键帧形状，关键帧数组沿用脚本的 `time` / `value` 表示：
+
+```json
+{ "objects": { "position.x": { "keyframes": [{ "time": 0, "value": 0 }] } } }
+```
 
 ### 编辑操作
 

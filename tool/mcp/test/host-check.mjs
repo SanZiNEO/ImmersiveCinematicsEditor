@@ -43,11 +43,28 @@ async function call(name, args = {}, expectFailure = false) {
   return payload;
 }
 
+// The methods this check invokes below, plus the newer catalog tools; do not pin the total.
+const REQUIRED_METHODS = [
+  'editor_context',
+  'workspace_open',
+  'script_list',
+  'script_open',
+  'clip_inspect',
+  'object_schema',
+  'object_edit',
+  'script_save',
+  'schema_query',
+  'registry_query',
+  'nearby_entities',
+];
+
 try {
   await client.connect(transport);
   const context = await call('editor_context');
   assert.equal(context.host, host);
-  assert.equal(context.methods.length, 8);
+  for (const method of REQUIRED_METHODS) {
+    assert(context.methods.includes(method), `The host must expose the ${method} method`);
+  }
   await call('workspace_open');
   await call('script_list');
   const opened = await call('script_open', { path: scriptPath });

@@ -11,6 +11,7 @@ const TOOL_METHODS = Object.freeze([
   'script_open',
   'clip_inspect',
   'object_schema',
+  'schema_query',
   'object_edit',
   'script_save',
   'registry_query',

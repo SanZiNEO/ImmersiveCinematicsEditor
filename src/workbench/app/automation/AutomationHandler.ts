@@ -2,7 +2,8 @@
  * 本机 MCP 自动化业务处理器（v1）。
  *
  * 传输层（Electron 主进程 / preload）只负责回环 HTTP、会话凭证、信封校验与容量限制；
- * 这里负责八个文档业务方法与两个只读查询（`registry_query` / `nearby_entities`）。
+ * 这里负责八个文档业务方法与三个只读查询（`schema_query` / `registry_query` /
+ * `nearby_entities`）。
  * 所有写操作只经既有文档命令面：
  * - 编辑：`DocumentServiceImpl.commitBatch`（一批 = 一个撤销项，失败整批回滚）；
  * - 保存：`DocumentService.save`（沿用最新模组校验、dirty、外部冲突语义）；
@@ -16,8 +17,9 @@ import type { DocumentServiceImpl } from '../DocumentServiceImpl.ts'
 import type { DocumentSummary, OpenOutcome } from '../../api/documents.ts'
 import type { WorkspacePort } from '../../api/host.ts'
 import type { CatalogIndex } from '../../../core/schema/index.ts'
-import type { FieldEntry } from '../../../core/schema/types.ts'
+import type { ClipRegistrationCatalog, FieldEntry } from '../../../core/schema/types.ts'
 import type { SchemaCatalogSession } from '../schemaSession.ts'
+import { builtinSchemaCatalog } from './builtinSchema.ts'
 import type { ClipHandle } from '../../../core/doc/identity.ts'
 import type { DocCommand } from '../../../core/doc/commands.ts'
 import type { DocIssue, JsonObject, JsonValue, ObjectKeyframe } from '../../../core/doc/types.ts'
@@ -94,6 +96,7 @@ export const AUTOMATION_METHODS = [
   'script_open',
   'clip_inspect',
   'object_schema',
+  'schema_query',
   'object_edit',
   'script_save',
   'registry_query',
@@ -135,6 +138,10 @@ const MAX_REGISTRY_LIMIT = 100
 const MIN_NEARBY_RADIUS = 1
 const MAX_NEARBY_RADIUS = 128
 const MAX_RESOURCE_LOCATION = 256
+const MAX_TRACK_TYPE = 128
+const MAX_EXTENSION_ID = 128
+const MAX_SCHEMA_FIELD_PATH_TOTAL = 1024
+const MAX_OBJECT_NAME = MAX_SCHEMA_FIELD_PATH_TOTAL
 /** 常规 namespaced ResourceLocation（`minecraft:zombie`）。 */
 const RESOURCE_LOCATION_PATTERN = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/
 /**
@@ -823,6 +830,414 @@ function schemaFieldView(
     }
   }
   return view
+}
+
+// ── 内置目录只读查询（schema_query）──────────────────────────────
+
+/** 与 `ResolvedField` 同形，但字段事实来自随版本发布的生成目录。 */
+interface BuiltinField {
+  fieldPath: string[]
+  pathText: string
+  objectKey: string
+  target: FieldTarget
+  extensionId?: string
+  def: FieldEntry
+}
+
+/** `fieldPath` 与 `object_edit` 一样按段校验；错误码走参数层而不是操作层。 */
+function readSchemaFieldPath(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_FIELD_PATH_SEGMENTS) {
+    fail('invalid_params', `fieldPath 必须是 1..${MAX_FIELD_PATH_SEGMENTS} 段数组`, { param: 'fieldPath' })
+  }
+  const path: string[] = []
+  let total = 0
+  for (const segment of raw) {
+    if (typeof segment !== 'string' || segment.length === 0 || segment.length > MAX_FIELD_PATH_SEGMENT) {
+      fail('invalid_params', `fieldPath 的段必须是 1..${MAX_FIELD_PATH_SEGMENT} 字符串`, { param: 'fieldPath' })
+    }
+    if (/[\u0000-\u001f\u007f]/.test(segment)) {
+      fail('invalid_params', 'fieldPath 不允许控制字符', { param: 'fieldPath' })
+    }
+    total += segment.length + 1
+    path.push(segment)
+  }
+  if (total > MAX_SCHEMA_FIELD_PATH_TOTAL) {
+    fail('invalid_params', 'fieldPath 过长', { param: 'fieldPath' })
+  }
+  return path
+}
+
+/**
+ * 列举内置目录中某轨道 / 片段类型适用的对象字段。
+ *
+ * 作用域与 `clipSchemaOf` 同一口径：轨道对象 + 片段类型自身载荷 + 作用域匹配的
+ * 对象扩展。差别只在来源：这里读独立生成目录，不读活动 / 导入覆盖目录。
+ */
+function builtinFieldsOf(
+  index: CatalogIndex,
+  trackType: string,
+  clipType: string | undefined,
+): { clipType: string | null; fields: BuiltinField[] } {
+  const track = index.track(trackType)
+  if (track === undefined) {
+    fail('schema_unavailable', `内置目录没有轨道 ${trackType} 的字段声明`, {
+      trackType,
+      source: 'builtin',
+    })
+  }
+  const effectiveClipType = clipType ?? null
+  let clipRegistration: ClipRegistrationCatalog | undefined
+  if (effectiveClipType !== null) {
+    clipRegistration = index.clipType(trackType, effectiveClipType)
+    if (clipRegistration === undefined || clipRegistration.kind !== 'clip_type') {
+      fail('clip_type_unknown', `内置目录未登记片段类型 ${effectiveClipType}（轨道 ${trackType}）`, {
+        trackType,
+        clipType: effectiveClipType,
+        source: 'builtin',
+      })
+    }
+  }
+
+  const fields: BuiltinField[] = []
+  const seen = new Set<string>()
+  const add = (field: BuiltinField): void => {
+    const key = fieldKey(field.fieldPath)
+    if (seen.has(key)) {
+      fail('schema_conflict', `字段路径重复: ${field.pathText}`, {
+        trackType,
+        clipType: effectiveClipType,
+        fieldPath: field.fieldPath,
+      })
+    }
+    seen.add(key)
+    fields.push(field)
+  }
+  const addExtension = (registrationId: string, def: FieldEntry): void => {
+    add({
+      fieldPath: ['extensions', registrationId, ...def.key.split('.')],
+      pathText: `extensions.${registrationId}.${def.key}`,
+      objectKey: def.key,
+      target: 'extension',
+      extensionId: registrationId,
+      def,
+    })
+  }
+
+  for (const def of track.objects) {
+    add({
+      fieldPath: def.key.split('.'),
+      pathText: def.key,
+      objectKey: def.key,
+      target: 'object',
+      def,
+    })
+  }
+  if (clipRegistration !== undefined && effectiveClipType !== null) {
+    for (const def of clipRegistration.objects) {
+      addExtension(effectiveClipType, def)
+    }
+  }
+  for (const registration of index.extensions(trackType)) {
+    if (registration.clipType !== effectiveClipType || registration.id === effectiveClipType) continue
+    for (const def of registration.objects) {
+      addExtension(registration.id, def)
+    }
+  }
+
+  return { clipType: effectiveClipType, fields }
+}
+
+function builtinFieldView(field: BuiltinField): Record<string, unknown> {
+  const def = field.def
+  return {
+    fieldPath: field.fieldPath,
+    pathText: field.pathText,
+    objectKey: field.objectKey,
+    target: field.target,
+    ...(field.extensionId === undefined ? {} : { extensionId: field.extensionId }),
+    type: def.type,
+    ...(def.mode === undefined ? {} : { mode: def.mode }),
+    ...(def.interp === undefined ? {} : { interp: def.interp }),
+    ...(def.unit === undefined ? {} : { unit: def.unit }),
+    ...(def.min === undefined ? {} : { min: def.min }),
+    ...(def.max === undefined ? {} : { max: def.max }),
+    ...(def.hasDefault ? { default: def.default } : {}),
+    hasDefault: def.hasDefault,
+    required: def.required,
+    ...(def.nullable === undefined ? {} : { nullable: def.nullable }),
+    ...(def.enumValues === undefined ? {} : { enum: def.enumValues }),
+    ...(def.appliesTo === undefined ? {} : { appliesTo: def.appliesTo }),
+    ...(def.requires === undefined ? {} : { requires: def.requires }),
+    writable: writableFor(def),
+  }
+}
+
+function builtinFieldCandidate(field: BuiltinField): Record<string, unknown> {
+  return {
+    fieldPath: field.fieldPath,
+    pathText: field.pathText,
+    objectKey: field.objectKey,
+    target: field.target,
+    ...(field.extensionId === undefined ? {} : { extensionId: field.extensionId }),
+  }
+}
+
+function extensionIdsOf(fields: readonly BuiltinField[]): string[] {
+  const ids: string[] = []
+  for (const field of fields) {
+    if (field.target === 'extension'
+      && field.extensionId !== undefined
+      && !ids.includes(field.extensionId)) {
+      ids.push(field.extensionId)
+    }
+  }
+  return ids
+}
+
+/** 目录声明范围内的合法代表值；struct / 事件记录不推断成员，缺声明返回 `undefined`。 */
+function representativeNumber(def: FieldEntry): number {
+  if (def.type === 'int') {
+    if (def.min !== undefined && def.min > 0) return Math.ceil(def.min)
+    if (def.max !== undefined && def.max < 0) return Math.floor(def.max)
+    return 0
+  }
+  if (def.min !== undefined && def.min > 0) return def.min
+  if (def.max !== undefined && def.max < 0) return def.max
+  return 0
+}
+
+function exampleValueOf(def: FieldEntry): JsonValue | undefined {
+  if (def.hasDefault) {
+    return isJsonValue(def.default) ? (def.default as JsonValue) : undefined
+  }
+  switch (def.type) {
+    case 'enum':
+      return def.enumValues !== undefined && def.enumValues.length > 0
+        ? def.enumValues[0]
+        : undefined
+    case 'float':
+    case 'nullable_float':
+    case 'int':
+      return representativeNumber(def)
+    case 'bool':
+      return false
+    case 'string':
+    case 'ref':
+      return ''
+    default:
+      return undefined
+  }
+}
+
+/**
+ * 扩展示例落在片段对象上：作用域为某个 `clipType` 时，`clip_type` 与 `extensions`
+ * 同层，示例才能原样粘进 `clips` 条目并被目录接受；普通片段不带 `clip_type`。
+ */
+function extensionExampleOf(
+  clipType: string | null,
+  extensionId: string,
+  payload: JsonValue,
+): Record<string, JsonValue> {
+  const extensions: JsonValue = { [extensionId]: payload }
+  return clipType === null ? { extensions } : { clip_type: clipType, extensions }
+}
+
+/**
+ * 固定值示例只按目录声明的缺省 / 枚举给出：`sound` 这类必填但无缺省的字符串
+ * 不能用一个空串假装合法，故不生成示例。
+ */
+function fixedExampleOf(
+  field: BuiltinField,
+  clipType: string | null,
+): Record<string, JsonValue> | undefined {
+  if (!writableFor(field.def).setValue) return undefined
+  let value: JsonValue | undefined
+  if (field.def.hasDefault) {
+    value = isJsonValue(field.def.default) ? (field.def.default as JsonValue) : undefined
+  } else if (field.def.type === 'enum'
+    && field.def.enumValues !== undefined
+    && field.def.enumValues.length > 0) {
+    value = field.def.enumValues[0]
+  }
+  if (value === undefined) return undefined
+  const property: JsonValue = { value }
+  if (field.target === 'object') {
+    return { objects: { [field.objectKey]: property } }
+  }
+  if (field.extensionId === undefined) return undefined
+  return extensionExampleOf(clipType, field.extensionId, { [field.objectKey]: property })
+}
+
+/** 可关键帧字段始终给出 `{time, value}` 形状；值只取目录缺省或原生类型合法代表。 */
+function keyframesExampleOf(
+  field: BuiltinField,
+  clipType: string | null,
+): Record<string, JsonValue> | undefined {
+  if (!writableFor(field.def).upsertKeyframe) return undefined
+  const value = exampleValueOf(field.def)
+  if (value === undefined) return undefined
+  const property: JsonValue = { keyframes: [{ time: 0, value }] }
+  if (field.target === 'object') {
+    return { objects: { [field.objectKey]: property } }
+  }
+  if (field.extensionId === undefined) return undefined
+  return extensionExampleOf(clipType, field.extensionId, { [field.objectKey]: property })
+}
+
+/** 完整路径精确匹配；显式 `extensionId` 时，也允许省略 `extensions.<id>.` 前缀。 */
+function resolveBuiltinFieldPath(
+  fields: readonly BuiltinField[],
+  trackType: string,
+  clipType: string | null,
+  fieldPath: string[],
+  extensionId: string | undefined,
+  objectName: string | undefined,
+): BuiltinField {
+  let expected = fieldPath
+  if (extensionId !== undefined) {
+    if (fieldPath[0] === 'extensions') {
+      if (fieldPath.length < 3) {
+        fail('invalid_params', '扩展字段 fieldPath 至少为 ["extensions", <extensionId>, <键>]', {
+          param: 'fieldPath',
+        })
+      }
+      if (fieldPath[1] !== extensionId) {
+        fail('field_path_conflict', 'fieldPath 的扩展 id 与 extensionId 不一致', {
+          fieldPath,
+          extensionId,
+        })
+      }
+    } else {
+      expected = ['extensions', extensionId, ...fieldPath]
+    }
+  }
+  const key = fieldKey(expected)
+  const matches = fields.filter((field) => fieldKey(field.fieldPath) === key)
+  if (matches.length === 0) {
+    fail('field_not_found', `内置目录没有字段路径 ${expected.join('.')}`, {
+      trackType,
+      clipType,
+      fieldPath: expected,
+      ...(extensionId === undefined ? {} : { extensionId }),
+    })
+  }
+  if (matches.length > 1) {
+    fail('field_ambiguous', `字段路径 ${expected.join('.')} 命中多个声明；请用 extensionId 消歧`, {
+      trackType,
+      clipType,
+      fieldPath: expected,
+      candidates: matches.map(builtinFieldCandidate),
+    })
+  }
+  const selected = matches[0]
+  if (extensionId !== undefined && selected.extensionId !== extensionId) {
+    fail('field_path_conflict', 'fieldPath 与 extensionId 指向不同扩展', {
+      fieldPath: expected,
+      extensionId,
+      actualExtensionId: selected.extensionId ?? null,
+    })
+  }
+  if (objectName !== undefined && selected.objectKey !== objectName) {
+    fail('field_path_conflict', 'fieldPath 与 objectName 指向不同对象', {
+      fieldPath: expected,
+      objectName,
+      objectKey: selected.objectKey,
+    })
+  }
+  return selected
+}
+
+function builtinSchemaOrFail(): ReturnType<typeof builtinSchemaCatalog> {
+  try {
+    return builtinSchemaCatalog()
+  } catch (error) {
+    throw new AutomationError(
+      'schema_unavailable',
+      `内置 Schema 目录不可用: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+}
+
+function schemaQuery(params: Record<string, unknown>): unknown {
+  assertParams(params, ['trackType', 'objectName', 'clipType', 'extensionId', 'fieldPath'])
+  const trackType = requiredString(params, 'trackType', MAX_TRACK_TYPE)
+  const objectName = optionalString(params, 'objectName', MAX_OBJECT_NAME)
+  const clipType = optionalString(params, 'clipType', MAX_TRACK_TYPE)
+  const extensionId = optionalString(params, 'extensionId', MAX_EXTENSION_ID)
+  const fieldPath = hasOwn(params, 'fieldPath') ? readSchemaFieldPath(params.fieldPath) : undefined
+
+  const builtin = builtinSchemaOrFail()
+  const sourceCommit = builtin.catalog.sourceCommit
+  const resolved = builtinFieldsOf(builtin.index, trackType, clipType)
+
+  let selected: BuiltinField | undefined
+  let listFields = resolved.fields
+  if (fieldPath !== undefined) {
+    selected = resolveBuiltinFieldPath(
+      resolved.fields,
+      trackType,
+      resolved.clipType,
+      fieldPath,
+      extensionId,
+      objectName,
+    )
+  } else {
+    if (extensionId !== undefined) {
+      listFields = listFields.filter((field) => field.target === 'extension' && field.extensionId === extensionId)
+      if (listFields.length === 0) {
+        fail(
+          'extension_unknown',
+          `内置目录在 ${trackType}${resolved.clipType === null ? '' : ` / ${resolved.clipType}`} 下没有对象扩展 ${extensionId}`,
+          {
+            trackType,
+            clipType: resolved.clipType,
+            extensionId,
+            extensionIds: extensionIdsOf(resolved.fields),
+          },
+        )
+      }
+    }
+    if (objectName !== undefined) {
+      const matches = listFields.filter((field) => field.objectKey === objectName)
+      if (matches.length === 0) {
+        fail('field_not_found', `内置目录没有对象 ${objectName}`, {
+          trackType,
+          clipType: resolved.clipType,
+          ...(extensionId === undefined ? {} : { extensionId }),
+          objectName,
+        })
+      }
+      if (matches.length > 1) {
+        fail('field_ambiguous', `对象 ${objectName} 在多个扩展中同名；请用 extensionId 或 fieldPath 消歧`, {
+          trackType,
+          clipType: resolved.clipType,
+          objectName,
+          candidates: matches.map(builtinFieldCandidate),
+        })
+      }
+      selected = matches[0]
+    }
+  }
+
+  if (selected === undefined) {
+    return {
+      source: 'builtin',
+      sourceCommit,
+      trackType,
+      fields: listFields.map(builtinFieldView),
+    }
+  }
+
+  const fixedExample = fixedExampleOf(selected, resolved.clipType)
+  const keyframesExample = keyframesExampleOf(selected, resolved.clipType)
+  return {
+    source: 'builtin',
+    sourceCommit,
+    trackType,
+    ...builtinFieldView(selected),
+    ...(fixedExample === undefined ? {} : { fixedExample }),
+    ...(keyframesExample === undefined ? {} : { keyframesExample }),
+  }
 }
 
 // ── 编辑状态与命令 ──────────────────────────────────────────────
@@ -1938,6 +2353,8 @@ async function dispatch(
       return clipInspect(deps, request.params)
     case 'object_schema':
       return objectSchema(deps, request.params)
+    case 'schema_query':
+      return schemaQuery(request.params)
     case 'object_edit':
       return objectEdit(deps, request.params)
     case 'script_save':

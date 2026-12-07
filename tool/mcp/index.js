@@ -100,6 +100,16 @@ const objectSchemaInput = z
   })
   .strict();
 
+const schemaQueryInput = z
+  .object({
+    trackType: z.string().min(1),
+    objectName: z.string().min(1).optional(),
+    clipType: z.string().min(1).optional(),
+    extensionId: z.string().min(1).optional(),
+    fieldPath: fieldPathSchema.optional(),
+  })
+  .strict();
+
 const objectEditInput = z
   .object({
     documentId: documentIdSchema,
@@ -312,6 +322,44 @@ const toolDefinitions = [
         clipRef: clipRefProperty,
       },
       required: ["documentId", "clipRef"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "schema_query",
+    description:
+      "Query the built-in schema shipped with this editor version by trackType, without opening a document or connecting to the game. Returns {source: \"builtin\", sourceCommit, trackType, fields} or one field when objectName or fieldPath narrows it down; extensionId disambiguates extension fields with the same name.",
+    schema: schemaQueryInput,
+    inputSchema: {
+      type: "object",
+      properties: {
+        trackType: {
+          type: "string",
+          minLength: 1,
+          description:
+            "Track type as declared by the built-in catalog, such as CAMERA.",
+        },
+        objectName: {
+          type: "string",
+          minLength: 1,
+          description:
+            "Exact object key used by the script's `objects` map, such as \"position.x\", to select that single field.",
+        },
+        clipType: {
+          type: "string",
+          minLength: 1,
+          description:
+            "Optional clip type whose registered fields are included in the query.",
+        },
+        extensionId: {
+          type: "string",
+          minLength: 1,
+          description:
+            "Extension registration id used to disambiguate fields that share a name.",
+        },
+        fieldPath: fieldPathProperty,
+      },
+      required: ["trackType"],
       additionalProperties: false,
     },
   },
