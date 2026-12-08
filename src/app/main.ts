@@ -119,8 +119,13 @@ async function boot(): Promise<void> {
         return client.request('world.nearbyEntities', params)
       },
       gameConnected: () => workbench.client?.connected() === true,
-      openScript: (path, create) =>
-        workbench.documents.openScript(path, create, automation.createScript),
+      openScript: async (path, create) => {
+        const outcome = await workbench.documents.openScript(path, create, automation.createScript)
+        if (outcome.ok) {
+          workbench.router.navigate('document', { docId: workbench.documents.summary().docId ?? '' })
+        }
+        return outcome
+      },
       applyWorkspaceRoot: (path, create) => workbench.applyWorkspaceRoot(path, create),
     })
     uninstallAutomation = automation.install(handler)
