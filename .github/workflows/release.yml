@@ -24,8 +24,9 @@ on:
   #
   #   push:
   #     branches:
-  #       - webui
-  #       # 演练分支命名空间：05 的失败演练在 drill/* 上跑，逻辑与 webui 完全同一条流水线。
+  #       # 主干 = 仓库默认分支；不要写死分支名。
+  #       - <仓库默认分支>
+  #       # 演练分支命名空间：05 的失败演练在 drill/* 上跑，逻辑与主干完全同一条流水线。
   #       - 'drill/*'
   workflow_dispatch:
     inputs:
@@ -55,7 +56,7 @@ env:
   #   'false' = 未授权状态保持此值：复查通过后停在草稿，等人点 Publish；
   #   'true'  = 启用发布：全部复查通过后 gh release edit --draft=false 自动转正。
   AUTO_PUBLISH: 'false'
-  # 演练钩子：只在 drill/* 分支的提交里临时改 true；条件里同时要求分支名，生产（webui）永不可能触发。
+  # 演练钩子：只在 drill/* 分支的提交里临时改 true；条件里同时要求分支名，生产（主干）永不可能触发。
   DRILL_CLEAN_STALE: 'false'
   DRILL_DROP_BLOCKMAP: 'false'
   DRILL_FAIL_AFTER_DRAFT: 'false'
@@ -159,7 +160,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-verify-artifacts-${{ github.run_number }}
-          path: e2e-system/artifacts/**
+          path: hosts/desktop/e2e-system/artifacts/**
           if-no-files-found: warn
           retention-days: 7
 
@@ -198,7 +199,7 @@ jobs:
         timeout-minutes: 10
 
       - name: 7. 打包（--publish never + 版本注入）
-        run: npx electron-builder --win --publish never --c.extraMetadata.version=${{ needs.guard.outputs.version }}
+        run: npx electron-builder --win --publish never --config hosts/desktop/electron-builder.yml --c.extraMetadata.version=${{ needs.guard.outputs.version }}
         timeout-minutes: 30
 
       - name: 8. 打包后立刻校验三件套

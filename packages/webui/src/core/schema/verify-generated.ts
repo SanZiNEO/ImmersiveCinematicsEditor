@@ -2,7 +2,7 @@
  * 开发期生成目录自检：验证 `generated/catalog.json` 确实由真实导出生成，
  * 且运行期 `buildCatalog` 与导出物没有结构漂移。
  *
- * 运行：`node --experimental-strip-types src/core/schema/verify-generated.ts`
+ * 运行：`npm run verify:generated`（`node --experimental-strip-types packages/webui/src/core/schema/verify-generated.ts`）
  *
  * 允许的差异只有导出物天然不包含的编辑期补充：
  * - `meta.triggers` / `meta.trigger_poll_interval`：ScriptParser 的 parse-only 键；
@@ -20,7 +20,7 @@ import { buildLegacyCatalog } from './legacyCatalog.ts'
 import { catalogFromSchemaGet, diffCatalog } from './reconcile.ts'
 import { validateCatalog } from './validate.ts'
 
-const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url))
+const REPO_ROOT = fileURLToPath(new URL('../../../../../', import.meta.url))
 const GENERATED_URL = new URL('./generated/catalog.json', import.meta.url)
 const FIXTURE_URL = new URL('./fixtures/import/real-export.json', import.meta.url)
 const SOURCE_COMMIT = 'e19ae6a963ed9bea6476fb11ac4f59a97fc1025f'

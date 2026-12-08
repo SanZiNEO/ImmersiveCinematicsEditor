@@ -1,0 +1,219 @@
+plugins {
+    id 'idea'
+    id 'maven-publish'
+    id 'java'
+    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+    id 'org.spongepowered.mixin' version '0.7-SNAPSHOT'
+}
+
+base {
+    archivesName = "${mod_id}-forge-${minecraft_version}"
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(java_version as int)
+    withSourcesJar()
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'Forge'
+        url = 'https://maven.minecraftforge.net/'
+    }
+    maven {
+        name = 'Sponge / Mixin'
+        url = 'https://repo.spongepowered.org/repository/maven-public/'
+    }
+    maven {
+        name = 'Sighs (ApricityUI)'
+        url = 'https://maven.sighs.cc/repository/maven-public/'
+    }
+}
+
+// 单目标独立工程：共享层直接挂到本工程的 source set，不依赖 includeBuild 或子工程。
+sourceSets {
+    main {
+        java.srcDir file("../../common/src/main/java")
+        resources.srcDir file("../../common/src/main/resources")
+    }
+    test {
+        java.srcDir file("../../common/src/test/java")
+    }
+}
+
+mixin {
+    add(sourceSets.main, "${mod_id}.refmap.json")
+
+    config("${mod_id}.mixins.json")
+    config("${mod_id}.forge.mixins.json")
+}
+
+minecraft {
+    mappings channel: 'official', version: minecraft_version
+
+    copyIdeResources = true //Calls processResources when in dev
+
+    // Automatically enable forge AccessTransformers if the file exists
+    if (file('src/main/resources/META-INF/accesstransformer.cfg').exists()) {
+        accessTransformer = file('src/main/resources/META-INF/accesstransformer.cfg')
+    }
+
+    runs {
+        client {
+            workingDirectory project.file('run')
+            taskName 'Client'
+            property 'mixin.env.remapRefMap', 'true'
+            property 'mixin.env.refMapRemappingFile', "${projectDir}/build/createSrgToMcp/output.srg"
+            mods {
+                modClientRun {
+                    source sourceSets.main
+                }
+            }
+        }
+
+        server {
+            workingDirectory project.file('run')
+            taskName 'Server'
+            property 'mixin.env.remapRefMap', 'true'
+            property 'mixin.env.refMapRemappingFile', "${projectDir}/build/createSrgToMcp/output.srg"
+            mods {
+                modServerRun {
+                    source sourceSets.main
+                }
+            }
+        }
+    }
+}
+
+def icModJarPath = providers.gradleProperty('icModJar').orNull
+def icModCoordinates = null
+
+if (icModJarPath != null) {
+    // 必须在 file(...) 之前检查原始输入：Project.file(...) 会把相对路径解析成绝对路径。
+    if (!new File(icModJarPath).isAbsolute()) {
+        throw new GradleException(
+                "-PicModJar 必须是主模组 Forge 产物的绝对路径（开发期 deobf），当前值：${icModJarPath}")
+    }
+    def icModJar = file(icModJarPath)
+    if (!icModJar.isFile()) {
+        throw new GradleException("-PicModJar 指向的产物不存在：${icModJar}")
+    }
+    def icExpectedSuffix = "-${ic_version}.jar"
+    if (!icModJar.name.endsWith(icExpectedSuffix)) {
+        throw new GradleException(
+                "-PicModJar 产物名应为 <artifact>${icExpectedSuffix}（当前 ${icModJar.name}）；" +
+                        "主模组 Forge 产物名由 mod_name/版本决定")
+    }
+    def icArtifactName = icModJar.name.substring(0, icModJar.name.length() - icExpectedSuffix.length())
+    icModCoordinates = "local.immersivecinematics:${icArtifactName}:${ic_version}".toString()
+    repositories {
+        // ForgeGradle 6 只对 module 依赖执行 fg.deobf；files(...) 会明确告警且不做重映射。
+        // 因此用 flatDir 把真实产物暴露成 module 坐标，再交给 fg.deobf 做 SRG -> official。
+        flatDir { dirs icModJar.parentFile }
+    }
+    project.logger.lifecycle("主模组开发期前置：${icModCoordinates} -> ${icModJar}")
+} else {
+    project.logger.lifecycle("未提供 -PicModJar：本 target 缺少主模组 EditorCarrier/EditorEntry，编译不会通过；" +
+            "用法：./gradlew build -PicModJar=<主模组 Forge jar 绝对路径>")
+}
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+    annotationProcessor("org.spongepowered:mixin:0.8.5-SNAPSHOT:processor")
+
+    // 外部前置：开发期从 SRG remap 到 official，绝不打包进本模组 jar。
+    // implementation 会进入 dev 的 runtimeClasspath；Forge 47.4.16 的 userdev
+    // ClasspathLocator 扫描系统 classpath，排除 legacyClassPath（MC/Forge）后把带
+    // META-INF/mods.toml 的 jar 当模组发现，因此不需要手工把前置放进 run/mods。
+    implementation fg.deobf("com.sighs:ApricityUI-forge-${minecraft_version}:${aui_version}")
+
+    if (icModCoordinates != null) {
+        // ImmersiveCinematics 主模组：编译期与开发运行期的映射依赖；生产环境由用户提供。
+        implementation fg.deobf(icModCoordinates)
+    }
+
+    // 纯逻辑单测（不加载 Minecraft / OpenGL）使用 JUnit 5。
+    testImplementation platform('org.junit:junit-bom:5.10.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+    useJUnitPlatform()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release.set(java_version as int)
+}
+
+tasks.withType(Javadoc).configureEach {
+    options.encoding = 'UTF-8'
+    options.addStringOption('Xdoclint:none', '-quiet')
+}
+
+def webuiDistDir = file(providers.gradleProperty('webuiDist').orElse('../../../../packages/webui/dist').get())
+
+processResources {
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    def expandProps = [
+            "version": version,
+            "group": project.group,
+            "minecraft_version": minecraft_version,
+            "minecraft_version_range": minecraft_version_range,
+            "forge_version": forge_version,
+            "forge_loader_version_range": forge_loader_version_range,
+            "fabric_version": fabric_version,
+            "fabric_loader_version": fabric_loader_version,
+            "forge_version_range": forge_version_range,
+            "ic_version": ic_version,
+            "ic_version_range": ic_version_range,
+            "aui_version": aui_version,
+            "aui_version_range": aui_version_range,
+            "mod_name": mod_name,
+            "mod_author": mod_author,
+            "mod_id": mod_id,
+            "license": license,
+            "credits": credits,
+            "description": project.description,
+            "java_version": java_version
+    ]
+
+    filesMatching(['pack.mcmeta', 'META-INF/mods.toml', '*.mixins.json']) {
+        expand expandProps
+    }
+    inputs.properties(expandProps)
+
+    // 前端产物只从 packages/webui/dist 动态注入，绝不写回源码目录。
+    // 缺失时立即失败，避免产出一个没有 WebUI 的空 jar。
+    doFirst {
+        if (!new File(webuiDistDir, 'index.html').isFile()) {
+            throw new GradleException("缺少前端构建产物 ${webuiDistDir}/index.html，请先在仓库根执行 npm run build:webui")
+        }
+    }
+
+    from(webuiDistDir) {
+        into 'assets/immersive_cinematics_editor/webui'
+    }
+}
+
+jar {
+    from(file('../../../../LICENSE')) {
+        rename { "${it}_${mod_name}" }
+    }
+    manifest {
+        attributes([
+                "MixinConfigs": "${mod_id}.mixins.json,${mod_id}.forge.mixins.json"
+        ])
+    }
+    finalizedBy 'reobfJar'
+}
+
+tasks.named('sourcesJar', Jar) {
+    from(file('../../../../LICENSE')) {
+        rename { "${it}_${mod_name}" }
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}

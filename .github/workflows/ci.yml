@@ -1,6 +1,6 @@
 # 02 · 质量闸门（PR / 手动触发）
 #
-# 只跑 windows-latest：e2e-system/plugins/electron-host/index.ts 硬编码
+# 只跑 windows-latest：hosts/desktop/e2e-system/plugins/electron-host/index.ts 硬编码
 # node_modules/electron/dist/electron.exe，Linux runner 上 offline 套件必 BLOCKED。
 # 打包产物里没有 __workbench（仅在 DEV 暴露），所以产物上只跑 smoke --exe，
 # 不在 exe 上跑 offline 业务套件。
@@ -12,8 +12,8 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  # webui 上的 run 必须跑完：04 的发布要“等绿”，被下一次 push 取消的 run 不算通过。
-  cancel-in-progress: ${{ github.ref != 'refs/heads/webui' }}
+  # 默认分支（主干）上的 run 必须跑完：04 的发布要“等绿”，被下一次 push 取消的 run 不算通过。
+  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
 
 permissions:
   contents: read
@@ -66,7 +66,7 @@ jobs:
         timeout-minutes: 10
 
       - name: 9. 打包（只产出，不上传）
-        run: npx electron-builder --win --publish never
+        run: npx electron-builder --win --publish never --config hosts/desktop/electron-builder.yml
         timeout-minutes: 20
 
       - name: 10. 打包产物冒烟
@@ -79,7 +79,7 @@ jobs:
         with:
           name: ci-artifacts-${{ github.run_number }}
           path: |
-            e2e-system/artifacts/**
+            hosts/desktop/e2e-system/artifacts/**
             release/builder-debug.yml
           if-no-files-found: warn
           retention-days: 14

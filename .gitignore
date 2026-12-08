@@ -14,6 +14,12 @@ release/
 # --- 前端构建产物（唯一目录 packages/webui/dist） ---
 packages/webui/dist/
 
+# --- Minecraft 目标工程（Gradle / IDE 产物，不入库） ---
+hosts/minecraft/**/.gradle/
+hosts/minecraft/**/build/
+hosts/minecraft/**/run/
+hosts/minecraft/**/bin/
+
 # --- 自动化测试产物（统一落 hosts/desktop/e2e-system/artifacts） ---
 e2e-system/artifacts/
 hosts/desktop/e2e-system/artifacts/

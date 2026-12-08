@@ -30,8 +30,8 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>载体判定：只有 AUI 的 WebView 后端明确可用（{@link AuiWebViewService#isAvailable()}）
  * 且本模板在 classpath 中存在时才启用；任何检测失败、端口/会话启动失败或建页失败都返回
- * {@code false}，由 {@link com.immersivecinematics.editor.EditorScreen#open(EditorHostApi)}
- * 回落到原生 AUI 界面。运行中不再切换形态，避免页面状态与端口生命周期交错。</p>
+ * {@code false}，不再回落到原生 AUI 界面——是否向玩家提示由载体入口决定。运行中不再
+ * 切换形态，避免页面状态与端口生命周期交错。</p>
  *
  * <p>职责：HTTP/SSE 由 {@link IngameWebServer} 负责；本类只管文档、端点 attach/detach、
  * 预览元素布局与遮挡、飞控输入与关闭守卫。关闭请求走一次 WebUI 未保存守卫（SSE
@@ -132,7 +132,8 @@ public final class WebViewEditorScreen extends ApricityScreen {
 
     /**
      * 尝试打开全屏 WebUI 载体。已打开时返回 {@code true}；检测不可用、模板缺失、HTTP
-     * 服务/会话端点启动失败或页面契约不满足时返回 {@code false}，调用方回落到原生界面。
+     * 服务/会话端点启动失败或页面契约不满足时返回 {@code false}，由载体入口处理失败
+     * （不再回落到原生界面）。
      */
     public static boolean open(EditorHostApi host) {
         if (host == null) {
@@ -192,8 +193,8 @@ public final class WebViewEditorScreen extends ApricityScreen {
             return false;
         }
         if (screen.pageFailed || !screen.bound) {
-            // 建页失败发生在 setScreen 之内：先释放，再让调用方回落到原生编辑器。
-            Constants.LOG.warn("WebViewEditorScreen.open: page contract failed, falling back to the native screen");
+            // 建页失败发生在 setScreen 之内：先释放，再把失败交还调用方。
+            Constants.LOG.warn("WebViewEditorScreen.open: page contract failed");
             screen.release("page-unavailable");
             if (minecraft.screen == screen) {
                 minecraft.setScreen(null);
@@ -213,7 +214,7 @@ public final class WebViewEditorScreen extends ApricityScreen {
     }
 
     /**
-     * 关闭编辑器；与原生入口一致，先让 UI 走未保存守卫。没有就绪 SSE 时直接关闭。
+     * 关闭编辑器；与编辑器入口一致，先让 UI 走未保存守卫。没有就绪 SSE 时直接关闭。
      */
     public static void close() {
         Minecraft minecraft = Minecraft.getInstance();
@@ -237,7 +238,7 @@ public final class WebViewEditorScreen extends ApricityScreen {
 
     /**
      * 载体检测：AUI WebView 后端可用，且模板与共享入口都在同一 classloader 的 classpath 中。
-     * 任一失败都只记录并回落。
+     * 任一失败都只记录并返回 {@code false}。
      */
     private static boolean isCarrierAvailable() {
         try {
@@ -337,7 +338,7 @@ public final class WebViewEditorScreen extends ApricityScreen {
             syncCaptureScale(frame);
             return;
         }
-        // 窗口 resize 也会走 init；已绑定后的偶发失败不再判死，启动阶段的失败才回落。
+        // 窗口 resize 也会走 init；已绑定后的偶发失败不再判死，启动阶段的失败才判为失败。
         if (!bound) {
             pageFailed = true;
             Constants.LOG.error("WebViewEditorScreen page contract failed: expected <iframe id=\"{}\"> and <editor-preview id=\"{}\">",
@@ -456,7 +457,7 @@ public final class WebViewEditorScreen extends ApricityScreen {
 
     /**
      * 把 iframe 的 src 指向本次回环服务入口，并缓存预览元素。返回 false 表示页面契约
-     * 尚未满足（文档未就绪或元素缺失），启动阶段据此回落到原生界面。
+     * 尚未满足（文档未就绪或元素缺失），启动阶段据此判定页面契约失败。
      */
     private boolean bindPage() {
         if (bound) {

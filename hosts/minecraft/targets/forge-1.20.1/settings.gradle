@@ -1,0 +1,22 @@
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        maven {
+            name = 'Forge'
+            url = 'https://maven.minecraftforge.net/'
+        }
+        maven {
+            name = 'Sponge Snapshots'
+            url = 'https://repo.spongepowered.org/repository/maven-public/'
+        }
+    }
+}
+
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '0.8.0'
+}
+
+// Standalone target project: keep the name equal to the directory so IDEA imports the
+// module under the expected path. The shared sources live in ../../common and are added
+// to the source sets in build.gradle instead of being a separate Gradle project.
+rootProject.name = 'forge-1.20.1'

@@ -8,7 +8,7 @@
  *
  * 每份写盘前必须 `parseDoc` 回读 + `validateStructure` 0 issue，否则抛错退出。
  *
- * 运行：`node --experimental-strip-types src/workbench/emit-fixtures-12.ts`（或 `npm run fixtures:12`）。
+ * 运行：`node --experimental-strip-types packages/webui/src/workbench/emit-fixtures-12.ts`（或 `npm run fixtures:12`）。
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -33,7 +33,7 @@ import type { DocCommand } from '../core/doc/commands.ts'
 import type { DocStore } from '../core/doc/store.ts'
 import type { JsonObject, ScriptDoc } from '../core/doc/types.ts'
 
-const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url))
+const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url))
 const MODULE_ROOT = process.env.IC_MODULE_ROOT ?? join(dirname(REPO_ROOT), 'ImmersiveCinematics')
 const SCRIPTS_DIR = join(MODULE_ROOT, 'fabric', 'run', 'immersive_cinematics', 'scripts')
 const OUTPUT_TXT = process.env.FIXTURES_OUTPUT_TXT
