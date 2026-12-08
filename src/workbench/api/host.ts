@@ -296,9 +296,72 @@ export interface ClipboardPort {
   writeText(text: string): Promise<void>
 }
 
+/**
+ * 游戏内宿主配置。
+ *
+ * 由 Java HTTP 服务通过 `/__ic_host_config.js` 注入到 `window.__IC_INGAME_HOST__`；
+ * 前端只读，不写回、不落盘。
+ */
+export interface IngameHostConfig {
+  readonly token: string
+  readonly version: string
+  readonly workspaceRoot: string
+}
+
+declare global {
+  interface Window {
+    /** Java HTTP 服务注入的游戏内宿主配置；只有 ingame 页面存在。 */
+    __IC_INGAME_HOST__?: IngameHostConfig
+  }
+}
+
+/** 覆盖层矩形（CSS 像素，或相对 `rect` 归一化后的 `[0, 1]` 值）。 */
+export interface PreviewOverlayRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** 原生覆盖层几何状态。 */
+export interface PreviewOverlayState {
+  visible: boolean
+  /** `.preview-surface` 的 `getBoundingClientRect()`。 */
+  rect: PreviewOverlayRect
+  /** 相对 `rect` 归一化到 `[0, 1]` 的遮挡矩形列表。 */
+  occluders: PreviewOverlayRect[]
+}
+
+/** 原生覆盖层几何上报端口。 */
+export interface PreviewOverlayPort {
+  /** 尽力上报最新一帧；内部合并并发请求，只保留最新状态。 */
+  update(state: PreviewOverlayState): void
+}
+
+/**
+ * 模组协议桥接端口（ingame 专用）。
+ *
+ * SSE 的 `ready` 才是连接就绪；断线由 `EventSource` 自动重连，重新 `ready`
+ * 后调用方需要重新 `hello`。监听器应先注册再 `connect()`。
+ */
+export interface ProtocolBridgePort {
+  connect(): void
+  /** 关闭 SSE；关闭后不再派发旧连接的过期事件。 */
+  disconnect(): void
+  /** 把 `WebUiClient` 的 envelope 原文 POST 给主模组。 */
+  send(raw: string): Promise<void>
+  onMessage(listener: (raw: string) => void): () => void
+  onState(listener: (connected: boolean) => void): () => void
+}
+
+/** 游戏内飞行模式端口。 */
+export interface IngameFlightPort {
+  toggle(): Promise<{ active: boolean }>
+}
+
 /** 宿主能力集合。 */
 export interface HostPort {
-  readonly kind: 'electron' | 'browser'
+  readonly kind: 'electron' | 'ingame' | 'browser'
   readonly platform: 'win32' | 'darwin' | 'linux' | 'web'
   readonly app: AppInfoPort
   readonly updates: UpdatesPort
@@ -311,6 +374,12 @@ export interface HostPort {
   readonly storage: StoragePort
   readonly workspace: WorkspacePort
   readonly clipboard: ClipboardPort
+  /** 游戏内原生覆盖层几何上报；只有 ingame 宿主提供。 */
+  readonly previewOverlay?: PreviewOverlayPort
+  /** 游戏内模组协议桥接；只有 ingame 宿主提供。 */
+  readonly protocolBridge?: ProtocolBridgePort
+  /** 游戏内飞行模式；只有 ingame 宿主提供。 */
+  readonly flight?: IngameFlightPort
   readonly automation?: AutomationHostPort
   readonly legacy?: LegacyMigrationPort
   readonly mcp?: McpHostPort

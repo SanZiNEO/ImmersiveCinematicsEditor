@@ -18,9 +18,26 @@ import type { PreviewSyncSummary } from '../api/documents.ts'
 import type { PreviewFrame } from '../api/preview.ts'
 import { PREVIEW_TYPE_RGBA } from '../api/preview.ts'
 import { DOCUMENT_SERVICE, PREVIEW_SERVICE } from '../api/tokens.ts'
-import { PREVIEW_RENDER_STATUS_KEY, useDocumentSummary, useI18n, useServices, type PreviewRenderStatus } from './useWorkbench.ts'
+import {
+  PREVIEW_RENDER_STATUS_KEY,
+  useDocumentSummary,
+  useHost,
+  useI18n,
+  useServices,
+  type PreviewRenderStatus,
+} from './useWorkbench.ts'
+import { watchPreviewOverlay } from './previewOverlay.ts'
 
 const services = useServices()
+const host = useHost()
+/**
+ * ingame 宿主：原生 FBO 覆盖层接管画面。
+ *
+ * 存在该端口时不连 WS 视频、不解码、不报离线/首帧状态，预览面只作为几何基准
+ * 与深色底；Electron / 浏览器 dev 没有这个端口，原视频路径完全不变。
+ */
+const overlayPort = host.previewOverlay
+const overlayMode = overlayPort !== undefined
 const i18n = useI18n()
 const renderStatus = inject(PREVIEW_RENDER_STATUS_KEY)
 
@@ -70,6 +87,8 @@ interface DisplayFrame {
 }
 
 const canvas = ref<HTMLCanvasElement | null>(null)
+/** 覆盖层几何基准；ingame 宿主按它的实际矩形上报遮挡。 */
+const surface = ref<HTMLElement | null>(null)
 const connected = ref(false)
 const hasPresentedFrame = ref(false)
 const error = ref<string | null>(null)
@@ -82,6 +101,7 @@ const firstFrameTimedOut = ref(false)
 let unsubscribeFrame: (() => void) | null = null
 let unsubscribeState: (() => void) | null = null
 let statusTimer: ReturnType<typeof setInterval> | undefined
+let stopOverlayWatch: (() => void) | null = null
 
 // ── 显示队列：RGBA 缓冲复用 + VideoFrame 逐条释放 ──────────────
 const queue: DisplayFrame[] = []
@@ -405,6 +425,19 @@ if (renderStatus !== undefined) {
 }
 
 onMounted(() => {
+  const overlay = overlayPort
+  if (overlay !== undefined) {
+    // ingame：只上报几何/遮挡；WS 视频、解码首帧与离线状态一律不参与。
+    const element = surface.value
+    if (element !== null) {
+      stopOverlayWatch = watchPreviewOverlay({
+        surface: element,
+        update: (state) => overlay.update(state),
+      })
+    }
+    if (renderStatus !== undefined) renderStatus.value = null
+    return
+  }
   const current = services.get(PREVIEW_SERVICE)
   if (current === undefined) {
     error.value = i18n.t('preview.unavailable')
@@ -442,6 +475,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  // 必须先发零矩形隐藏：此时 surface 还在，但马上会被 Vue 卸载。
+  stopOverlayWatch?.()
+  stopOverlayWatch = null
   unsubscribeFrame?.()
   unsubscribeState?.()
   unsubscribeFrame = null
@@ -461,7 +497,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="preview-panel">
-    <div class="preview-surface">
+    <div ref="surface" class="preview-surface" :class="{ 'preview-surface--ingame': overlayMode }">
       <canvas ref="canvas" class="preview-canvas" />
       <div
         v-if="documentOpen && syncView !== null"
@@ -496,6 +532,9 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 .preview-canvas { max-width: 100%; max-height: 100%; object-fit: contain; }
+/* ingame 宿主：原生 FBO 覆盖层接管画面，预览面只作几何基准，保持深色。 */
+.preview-surface--ingame { background: #0b0b0b; }
+.preview-surface--ingame .preview-canvas { background: #0b0b0b; }
 /* 同步状态浮层：只读状态，不吃指针事件，画面仍持续解码上屏。 */
 .preview-sync {
   position: absolute;

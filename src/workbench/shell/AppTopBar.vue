@@ -9,7 +9,7 @@ import { computed, onBeforeUnmount, onScopeDispose, ref, watch } from 'vue'
 
 import type { MenuState } from '../api/commands.ts'
 import type { RegisteredPage } from '../api/registries.ts'
-import { useCommands, useCurrentPageId, useDocumentSummary, useFocus, useHost, useI18n, usePages, useRouter, useServices } from './useWorkbench.ts'
+import { useCommands, useCurrentPageId, useDiagnostics, useDocumentSummary, useFocus, useHost, useI18n, usePages, useRouter, useServices } from './useWorkbench.ts'
 import { DOCUMENT_COMMANDS, DOCUMENT_SERVICE, SCRIPT_MUTATION_SERVICE, SHELL_ACTIONS_SERVICE } from '../api/tokens.ts'
 import type { DocumentService } from '../api/documents.ts'
 import type { RefsApplyResult, RefsPreviewResult, ScriptMutationServicePort } from '../api/graph.ts'
@@ -23,6 +23,7 @@ const pages = usePages()
 const host = useHost()
 const focus = useFocus()
 const services = useServices()
+const diagnostics = useDiagnostics()
 const pageId = useCurrentPageId()
 const summary = useDocumentSummary()
 const renameOpen = ref(false)
@@ -44,11 +45,41 @@ const openMenu = ref<string | null>(null)
 const maximized = ref(false)
 const showWindowButtons = computed(() => host.kind === 'electron')
 
+// 游戏内：宿主飞控端口可选；按钮状态只认 toggle 的返回值，不自行猜测取反。
+const flight = host.flight
+const flightActive = ref(false)
+const flightBusy = ref(false)
+
 void host.window.onMaximizeChange((next) => {
   maximized.value = next
 })
 void host.window.isMaximized().then((next) => {
   maximized.value = next
+})
+
+async function toggleFlight(): Promise<void> {
+  if (flight === undefined || flightBusy.value) return
+  flightBusy.value = true
+  try {
+    const result = await flight.toggle()
+    flightActive.value = result.active
+  } catch (error) {
+    diagnostics.report({
+      severity: 'error',
+      source: 'ipc',
+      message: '飞控切换失败',
+      detail: error instanceof Error ? error.message : String(error),
+    })
+  } finally {
+    flightBusy.value = false
+  }
+}
+
+const flightLabel = computed(() => i18n.locale() === 'zh_cn' ? '飞控' : 'Flight')
+const flightTitle = computed(() => {
+  const zh = i18n.locale() === 'zh_cn'
+  if (flightActive.value) return zh ? '退出飞控' : 'Exit flight controls'
+  return zh ? '进入飞控' : 'Enter flight controls'
 })
 
 function context() {
@@ -267,6 +298,21 @@ defineExpose({ focusRegion: () => focus.focusRegion('topbar') })
     </section>
     <div v-else class="page-title">{{ pageTitle() }}</div>
 
+    <div v-if="host.kind === 'ingame'" class="window-buttons ingame-actions">
+      <button
+        v-if="flight !== undefined"
+        type="button"
+        class="window-button flight-button"
+        :class="{ 'flight-button--active': flightActive }"
+        :aria-pressed="flightActive"
+        :aria-label="flightTitle"
+        :title="flightTitle"
+        :disabled="flightBusy"
+        @click="toggleFlight"
+      >{{ flightBusy ? '…' : flightLabel }}</button>
+      <button type="button" class="window-button window-close" :aria-label="i18n.t('cmd.window.close')" @click="host.window.close()">✕</button>
+    </div>
+
     <div v-if="showWindowButtons" class="window-buttons">
       <button type="button" class="window-button" :aria-label="i18n.t('cmd.window.minimize')" @click="host.window.minimize()">—</button>
       <button
@@ -468,6 +514,15 @@ defineExpose({ focusRegion: () => focus.focusRegion('topbar') })
   border-radius: 4px;
 }
 .window-button:hover { background: var(--bg-hover); color: var(--text); }
+.ingame-actions .flight-button {
+  width: auto;
+  min-width: 40px;
+  padding: 0 9px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.flight-button--active { background: var(--bg-hover); color: var(--text); }
+.flight-button:disabled { color: var(--text-muted); cursor: default; }
 .window-close:hover { background: var(--error); color: var(--bg-app); }
 .window-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 @media (max-width: 1180px) {

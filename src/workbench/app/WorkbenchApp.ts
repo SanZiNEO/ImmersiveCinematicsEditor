@@ -281,8 +281,12 @@ export class WorkbenchApp {
       },
     })
 
-    // 桌面宿主可持续读取本机游戏启动时生成的令牌。
-    const client = new WebUiClient({ token: readWebuiToken, autoDiscover: this.host.kind === 'electron' })
+    // 游戏内：协议消息走同源 HTTP/SSE 桥，绝不另连 8765（预览由 Java 原生 FBO 叠加）。
+    // 桌面宿主可持续读取本机游戏启动时生成的令牌；浏览器 dev 走 URL 查询串。
+    const ingame = this.host.kind === 'ingame'
+    const client = ingame
+      ? new WebUiClient({ token: () => '', bridge: this.host.protocolBridge })
+      : new WebUiClient({ token: readWebuiToken, autoDiscover: this.host.kind === 'electron' })
     this.client = client
     const webUiTransport = new WebUiTransport({ client })
     this.transport = webUiTransport

@@ -10,7 +10,12 @@
  * - 打开后发 `hello`；回执用同一 `id`；错误回执 reject；
  * - 断连 reject 全部 pending；
  * - 二进制消息按原样交给帧监听器（解析在 `WebUiTransport` 唯一一处完成）。
+ *
+ * 游戏内（`ingame`）宿主不连 8765：传入 `bridge` 后所有信封改走同源 HTTP/SSE 桥，
+ * 由宿主负责 `ready` 与重连；本类保留完全相同的 request/send/on/subscribe/close 语义。
+ * 桥发送串行化，保证 `hello` 先于紧随其后的请求到达服务端。
  */
+import type { ProtocolBridgePort } from '../../api/host.ts'
 import {
   WEBUI_DEFAULT_URL,
   WEBUI_MESSAGE,
@@ -40,6 +45,8 @@ export interface WebUiClientOptions {
   token: () => string | Promise<string>
   /** 持续等待本机游戏服务和启动时生成的令牌。 */
   autoDiscover?: boolean
+  /** 游戏内协议桥；提供时完全不创建 WebSocket，令牌也不会被读取。 */
+  bridge?: ProtocolBridgePort
   now?: () => number
 }
 
@@ -54,7 +61,16 @@ export class WebUiClient {
   private readonly baseUrl: string
   private readonly token: () => string | Promise<string>
   private readonly autoDiscover: boolean
+  private readonly bridge: ProtocolBridgePort | undefined
   readonly now: () => number
+
+  /** 桥信封串行链：`hello` 必先于其后的请求离开客户端。 */
+  private bridgeSendChain: Promise<void> = Promise.resolve()
+  /** 在途桥发送数：实时样本据此跳过，等价于 WebSocket 的 `bufferedAmount > 0`。 */
+  private bridgeSending = 0
+  private bridgeOpening = false
+  /** 桥连接世代：失联 / close / 显式 retry 递增，旧世代尚未发出的信封在运行时丢弃。 */
+  private bridgeGeneration = 0
 
   private socket: WebSocket | null = null
   private reconnectScheduled = false
@@ -76,12 +92,25 @@ export class WebUiClient {
     this.baseUrl = options.url ?? WEBUI_DEFAULT_URL
     this.token = options.token
     this.autoDiscover = options.autoDiscover ?? false
+    this.bridge = options.bridge
     this.now = options.now ?? (() => Date.now())
+    if (this.bridge !== undefined) {
+      // 监听先注册，再 connect（桥的 ready 可能同步/异步到达）。
+      this.bridge.onMessage((raw) => this.handleMessage(raw))
+      this.bridge.onState((connected) => this.handleBridgeState(connected))
+    }
   }
 
   /** 建立连接；已连接/连接中时幂等。token 异步取到后再握手。 */
   connect(): void {
     this.manualClose = false
+    if (this.bridge !== undefined) {
+      if (this.connectedFlag || this.bridgeOpening) return
+      this.bridgeOpening = true
+      this.setStatus('connecting', null)
+      this.bridge.connect()
+      return
+    }
     if (!this.reconnectScheduled) void this.openConnection()
   }
 
@@ -91,6 +120,18 @@ export class WebUiClient {
     this.failureCount = 0
     this.clearReconnectTimer()
     this.reconnectScheduled = false
+    if (this.bridge !== undefined) {
+      if (this.connectedFlag) return
+      // 先失效旧世代：尚未发出的队列项不得再发给新会话之前的旧连接。
+      this.bridgeGeneration += 1
+      this.rejectAllPending('connection closed')
+      // EventSource 自带的自动重连可能已停止；重试时强制换一条流。
+      this.bridge.disconnect()
+      this.bridgeOpening = true
+      this.setStatus('connecting', null)
+      this.bridge.connect()
+      return
+    }
     void this.openConnection()
   }
 
@@ -124,20 +165,40 @@ export class WebUiClient {
       ...(expectedType === undefined ? {} : { expectedType }),
     })
     try {
-      this.sendEnvelope({ type, data, id })
+      const sending = this.transmit({ type, data, id })
+      if (sending !== null) {
+        // 异步桥发送失败必须清掉 pending，且不能留下未处理拒绝。
+        void sending.catch((error: unknown) => {
+          if (!this.pending.has(id)) return
+          this.pending.delete(id)
+          reject(asError(error))
+        })
+      }
     } catch (error) {
       this.pending.delete(id)
-      reject(error instanceof Error ? error : new Error(String(error)))
+      reject(asError(error))
     }
     return promise
   }
 
   /** 无回执发送；未连接时静默丢弃（与旧前端 `send` 一致）。 */
   send(type: string, data: unknown = {}): void {
+    if (this.bridge !== undefined) {
+      if (!this.connectedFlag || this.manualClose) return
+      try {
+        const sending = this.transmit({ type, data })
+        if (sending !== null) void sending.catch((error: unknown) => {
+          console.error('[webui] 发送失败', type, error)
+        })
+      } catch (error) {
+        console.error('[webui] 发送失败', type, error)
+      }
+      return
+    }
     const socket = this.socket
     if (socket === null || socket.readyState !== WebSocket.OPEN) return
     try {
-      this.sendEnvelope({ type, data })
+      this.transmit({ type, data })
     } catch (error) {
       console.error('[webui] 发送失败', type, error)
     }
@@ -145,6 +206,11 @@ export class WebUiClient {
 
   /** 实时样本可以跳过，下次采样会直接给出更新的时间。 */
   sendRealtime(type: string, data: unknown): void {
+    if (this.bridge !== undefined) {
+      if (!this.connectedFlag || this.manualClose || this.bridgeSending > 0) return
+      this.send(type, data)
+      return
+    }
     const socket = this.socket
     if (socket === null || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 0) return
     this.send(type, data)
@@ -180,11 +246,23 @@ export class WebUiClient {
     this.clearReconnectTimer()
     this.reconnectScheduled = false
     this.failureCount = 0
+    this.bridgeOpening = false
+    // 先失效桥世代并摘掉旧 socket，再通知监听器/拒绝 pending：
+    // 监听器里若调用 send 只能看到「已断开」，不会拿到正在关闭的旧连接。
+    this.bridgeGeneration += 1
     const socket = this.socket
     this.socket = null
     this.setConnected(false)
     this.setStatus('idle', null)
     this.rejectAllPending('connection closed')
+    if (this.bridge !== undefined) {
+      try {
+        this.bridge.disconnect()
+      } catch {
+        // ignore
+      }
+      return
+    }
     if (socket !== null) {
       try {
         socket.close()
@@ -197,6 +275,8 @@ export class WebUiClient {
   // ── 内部 ──────────────────────────────────────────────────
 
   private async openConnection(): Promise<void> {
+    // 桥模式永远不创建 WebSocket（游戏内不能再独立占 8765 视频端口）。
+    if (this.bridge !== undefined) return
     if (this.opening) return
     if (this.socket !== null
       && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
@@ -284,6 +364,35 @@ export class WebUiClient {
     }
   }
 
+  /**
+   * 桥状态：`ready` = 可收发；断线由宿主 EventSource 自行重连，
+   * 重新 ready 时再发一次 `hello`，不自行连 WebSocket。
+   */
+  private handleBridgeState(connected: boolean): void {
+    const bridge = this.bridge
+    if (bridge === undefined) return
+    this.bridgeOpening = false
+    if (connected) {
+      if (this.manualClose || this.connectedFlag) return
+      this.failureCount = 0
+      // 先排队 hello，再通知订阅者：订阅者在 true 回调里发的请求排在 hello 之后。
+      void this.enqueueBridgeSend(JSON.stringify({ type: WEBUI_MESSAGE.hello, data: {} }))
+        .catch((error: unknown) => {
+          console.error('[webui] hello 发送失败', error)
+        })
+      this.setConnected(true)
+      this.setStatus('connected', null)
+      return
+    }
+    // 先失效旧世代，再通知监听器/拒绝 pending：旧队列项此后一律不得发出。
+    this.bridgeGeneration += 1
+    this.setConnected(false)
+    this.rejectAllPending('connection closed')
+    this.setStatus(this.manualClose ? 'idle' : 'reconnecting', this.manualClose
+      ? null
+      : '协议桥已断开，等待游戏服务重连')
+  }
+
   private recordFailure(): void {
     this.failureCount = Math.min(this.failureCount + 1, WEBUI_RECONNECT_MAX_ATTEMPTS)
     if (!this.autoDiscover && this.failureCount >= WEBUI_RECONNECT_MAX_ATTEMPTS) {
@@ -329,10 +438,38 @@ export class WebUiClient {
     }
   }
 
-  private sendEnvelope(envelope: WebUiEnvelope): void {
+  /**
+   * 发送一个信封：WebSocket 同步发；桥返回串行化后的 Promise。
+   * 同步失败（未连接 / socket 抛错）由调用方立即处理。
+   */
+  private transmit(envelope: WebUiEnvelope): Promise<void> | null {
+    if (this.bridge !== undefined) {
+      if (!this.connectedFlag || this.manualClose) throw new Error('not connected')
+      return this.enqueueBridgeSend(JSON.stringify(envelope))
+    }
     const socket = this.socket
     if (socket === null || socket.readyState !== WebSocket.OPEN) throw new Error('not connected')
     socket.send(JSON.stringify(envelope))
+    return null
+  }
+
+  /** 串行排队：前一条（尤其 hello）完成后才发下一条，链本身吞错以继续后续发送。 */
+  private enqueueBridgeSend(raw: string): Promise<void> {
+    const bridge = this.bridge
+    if (bridge === undefined) return Promise.reject(new Error('not connected'))
+    this.bridgeSending += 1
+    const generation = this.bridgeGeneration
+    const sending = this.bridgeSendChain.then(() => {
+      // 失联 / close / retry 后旧世代的信封不再离开客户端；已交给 fetch 的 POST 不在此列。
+      if (generation !== this.bridgeGeneration) throw new Error('connection closed')
+      return bridge.send(raw)
+    })
+    this.bridgeSendChain = sending.then(() => undefined, () => undefined)
+    const settle = (): void => {
+      this.bridgeSending -= 1
+    }
+    sending.then(settle, settle)
+    return sending
   }
 
   private setConnected(next: boolean): void {
@@ -399,6 +536,10 @@ export class WebUiClient {
     for (const pending of this.pending.values()) pending.reject(error)
     this.pending.clear()
   }
+}
+
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error))
 }
 
 function buildUrl(base: string, token: string): string {
