@@ -9,6 +9,7 @@ import type { DocCommand } from '../../../core/doc/commands.ts'
 import type { ClipTiming } from '../../../features/effects/rows.ts'
 import type { PropertyRow } from '../../../features/effects/types.ts'
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
+import { FILE_DIALOG_PORT } from '../../../workbench/api/tokens.ts'
 import { MATRIX_PATHS, matrixCells } from '../shared/colorSpec.ts'
 import { commitPathValue, currentValueOf, rangeOf } from '../shared/fieldOps.ts'
 
@@ -21,6 +22,7 @@ const props = defineProps<{
 }>()
 
 const ctx = usePanelContext()
+const files = ctx.services.get(FILE_DIALOG_PORT)
 const error = ref('')
 
 const cells = computed(() => matrixCells())
@@ -53,11 +55,17 @@ function onCell(path: string, event: Event): void {
   error.value = outcome.ok ? '' : outcome.error ?? '写入被拒绝'
 }
 
-function resetIdentity(): void {
+async function resetIdentity(): Promise<void> {
   if (props.disabled) return
   const framed = MATRIX_PATHS.filter((path) => frameCount(path) > 0)
-  if (framed.length > 0 && !window.confirm('矩阵有通道已设关键帧，清除这些帧并恢复全 0（恒等）？')) {
-    return
+  if (framed.length > 0) {
+    if (files === undefined) return
+    const choice = await files.confirm(
+      '矩阵有通道已设关键帧，清除这些帧并恢复全 0（恒等）？',
+      `${framed.length} 个通道的关键帧会一并移除。`,
+      ['确认', '取消'],
+    )
+    if (choice !== 0) return
   }
   const batch: DocCommand[] = MATRIX_PATHS.flatMap((path) => {
     const commands: DocCommand[] = []

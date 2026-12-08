@@ -36,6 +36,7 @@ import type {
 import type { MenuState } from '../../api/commands.ts'
 import type { SystemThemeState, ThemeAppearance, ThemeCache } from '../../api/theme.ts'
 import type { UpdateState } from '../../api/updates.ts'
+import { requestInAppConfirm } from '../../shell/confirmBus.ts'
 
 const HOST_RPC_PREFIX = '/api/host'
 const PREVIEW_LAYOUT_URL = '/api/preview/layout'
@@ -234,6 +235,10 @@ class IngameWindow implements WindowPort {
   confirmClose(): void {
     sendInBackground(this.config, 'window.confirmClose', {}, '确认关闭')
   }
+
+  cancelClose(): void {
+    sendInBackground(this.config, 'window.cancelClose', {}, '取消关闭')
+  }
 }
 
 class IngameFiles implements FileDialogPort {
@@ -260,25 +265,14 @@ class IngameFiles implements FileDialogPort {
   }
 
   /**
-   * 游戏内没有阻塞 OS 原生对话框。
+   * 游戏内没有阻塞 OS 原生对话框：交给应用内确认卡片。
    *
-   * 两键 / 缺省用 `window.confirm`：确认 = 0，取消 = -1。-1 不是任何按钮索引，
-   * 现有调用方（未保存守卫、重载确认）都把它当取消处理。
-   *
-   * 三键以上无法用二键确认表达：逐项询问，只有显式确认才返回该索引；任何一次
-   * 取消都返回 -1。绝不把「取消」解释成保存 / 丢弃，也不猜测按钮顺序。
+   * 卡片按 `request.buttons` 顺序渲染，点第 `i` 个按钮返回 `i`；遮罩 / Esc / 右上角
+   * 关闭返回 -1。未挂载确认宿主时直接返回 -1（取消），绝不弹浏览器原生确认框。
+   * -1 不是任何按钮索引，现有调用方（未保存守卫、重载确认）都把它当取消处理。
    */
-  async confirm(message: string, detail?: string, buttons?: string[]): Promise<number> {
-    const text = detail === undefined ? message : `${message}\n\n${detail}`
-    if (typeof window === 'undefined' || typeof window.confirm !== 'function') return -1
-    const options = buttons ?? []
-    if (options.length <= 2) return window.confirm(text) ? 0 : -1
-    for (let index = 0; index < options.length; index += 1) {
-      const label = options[index]
-      const prompt = `${text}\n\n[确定] ${label}\n[取消] 继续询问`
-      if (window.confirm(prompt)) return index
-    }
-    return -1
+  confirm(message: string, detail?: string, buttons?: string[]): Promise<number> {
+    return requestInAppConfirm(message, detail, buttons)
   }
 
   readText(path: string): Promise<string | null> {

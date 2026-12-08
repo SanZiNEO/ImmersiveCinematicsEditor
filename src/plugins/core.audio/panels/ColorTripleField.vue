@@ -12,6 +12,7 @@ import type { DocCommand } from '../../../core/doc/commands.ts'
 import type { ClipTiming } from '../../../features/effects/rows.ts'
 import type { PropertyRow } from '../../../features/effects/types.ts'
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
+import { FILE_DIALOG_PORT } from '../../../workbench/api/tokens.ts'
 import { clampNumber, commitPathValue } from '../shared/fieldOps.ts'
 
 const props = defineProps<{
@@ -23,6 +24,7 @@ const props = defineProps<{
 }>()
 
 const ctx = usePanelContext()
+const files = ctx.services.get(FILE_DIALOG_PORT)
 const base = computed<'lift' | 'gamma' | 'gain'>(() => {
   if (props.row.path.startsWith('gamma_')) return 'gamma'
   if (props.row.path.startsWith('gain_')) return 'gain'
@@ -115,10 +117,16 @@ function apply(path: string, next: number): void {
   }
 }
 
-function resetGroup(): void {
+async function resetGroup(): Promise<void> {
   if (props.disabled) return
-  if (anyFramed.value && !window.confirm('该组有关键帧，清除全部关键帧并恢复默认 0？')) {
-    return
+  if (anyFramed.value) {
+    if (files === undefined) return
+    const choice = await files.confirm(
+      '该组有关键帧，清除全部关键帧并恢复默认 0？',
+      `${framedSummary.value} 会被移除，并写回 0。`,
+      ['确认', '取消'],
+    )
+    if (choice !== 0) return
   }
   // 一次批量提交：有关键帧的通道先关动画（删帧、保留确定值），再统一写回 0。
   const batch: DocCommand[] = channels.value.flatMap((channel) => {

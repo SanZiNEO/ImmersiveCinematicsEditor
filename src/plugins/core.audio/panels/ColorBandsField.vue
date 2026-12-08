@@ -9,6 +9,7 @@ import type { DocCommand } from '../../../core/doc/commands.ts'
 import type { ClipTiming } from '../../../features/effects/rows.ts'
 import type { PropertyRow } from '../../../features/effects/types.ts'
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
+import { FILE_DIALOG_PORT } from '../../../workbench/api/tokens.ts'
 import { HUE_BANDS } from '../shared/colorSpec.ts'
 import { commitPathValue, currentValueOf } from '../shared/fieldOps.ts'
 
@@ -21,6 +22,7 @@ const props = defineProps<{
 }>()
 
 const ctx = usePanelContext()
+const files = ctx.services.get(FILE_DIALOG_PORT)
 const error = ref('')
 
 const colors: Record<string, string> = {
@@ -54,11 +56,17 @@ function onChannel(path: string, min: number, max: number, event: Event): void {
   error.value = outcome.ok ? '' : outcome.error ?? '写入被拒绝'
 }
 
-function resetAll(): void {
+async function resetAll(): Promise<void> {
   if (props.disabled) return
   const framed = HUE_BANDS.flatMap((band) => [band.hue, band.sat]).filter((path) => frameCount(path) > 0)
-  if (framed.length > 0 && !window.confirm('六色带有关键帧，清除这些帧并全部归 0？')) {
-    return
+  if (framed.length > 0) {
+    if (files === undefined) return
+    const choice = await files.confirm(
+      '六色带有关键帧，清除这些帧并全部归 0？',
+      `${framed.length} 个通道的关键帧会一并移除。`,
+      ['确认', '取消'],
+    )
+    if (choice !== 0) return
   }
   const batch: DocCommand[] = HUE_BANDS.flatMap((band) => [band.hue, band.sat]).flatMap((path) => {
     const commands: DocCommand[] = []

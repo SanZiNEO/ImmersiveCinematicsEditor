@@ -24,6 +24,7 @@ import { WORKBENCH_SERVICES_KEY } from '../host/panelContext.ts'
 import AppStatusBar from './AppStatusBar.vue'
 import AppTopBar from './AppTopBar.vue'
 import CommandPalette from './CommandPalette.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
 import PageHost from './PageHost.vue'
 import SettingsDialog from './SettingsDialog.vue'
 import OnboardingDialog from './OnboardingDialog.vue'
@@ -55,6 +56,7 @@ const settingsOpen = ref(false)
 const onboardingOpen = ref(false)
 const preferencesJsonOpen = ref(false)
 const mcpServerOpen = ref(false)
+const confirmOpen = ref(false)
 const settingsSection = ref<string | undefined>(undefined)
 const announcement = ref('')
 
@@ -90,7 +92,8 @@ function keyContext(editable: boolean): KeyContext {
       || settingsOpen.value
       || onboardingOpen.value
       || preferencesJsonOpen.value
-      || mcpServerOpen.value,
+      || mcpServerOpen.value
+      || confirmOpen.value,
   }
 }
 
@@ -188,6 +191,8 @@ onMounted(() => {
       const result = await actions().guard()
       if (result === 'proceed') {
         host.window.confirmClose()
+      } else {
+        host.window.cancelClose?.()
       }
     })()
   })
@@ -225,6 +230,7 @@ onBeforeUnmount(() => {
     <PreferencesJsonDialog v-if="preferencesJsonOpen" @close="preferencesJsonOpen = false" />
     <ShowPanelDialog v-if="showPanelOpen" :page-id="pageId" @close="showPanelOpen = false" />
     <McpServerDialog v-if="mcpServerOpen" @close="mcpServerOpen = false" />
+    <ConfirmDialog @open-change="confirmOpen = $event" />
     <p class="sr-only" aria-live="polite" @keydown.esc="announcement = ''">{{ announcement }}</p>
   </div>
 </template>

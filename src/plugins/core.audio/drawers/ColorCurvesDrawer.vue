@@ -8,7 +8,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { JsonObject, JsonValue } from '../../../core/doc/types.ts'
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
-import { DOCUMENT_SERVICE } from '../../../workbench/api/tokens.ts'
+import { DOCUMENT_SERVICE, FILE_DIALOG_PORT } from '../../../workbench/api/tokens.ts'
 import { COLOR_CURVES, CURVE_STRENGTHS, curveStrengthPath } from '../shared/colorSpec.ts'
 import {
   DEFAULT_CURVE_POINTS,
@@ -21,6 +21,7 @@ import { getCurveTarget, subscribeCurveTarget } from '../shared/curveTarget.ts'
 
 const ctx = usePanelContext()
 const documentService = ctx.services.get(DOCUMENT_SERVICE)
+const files = ctx.services.get(FILE_DIALOG_PORT)
 
 const curveKey = ref(getCurveTarget().key ?? 'rgb_curve')
 const clipKey = ref<string | null>(getCurveTarget().clipKey ?? ctx.selection.clipKey ?? null)
@@ -204,14 +205,28 @@ function useDefault(): void {
 
 const currentCurve = computed(() => COLOR_CURVES.find((entry) => entry.key === curveKey.value))
 
-function clearCurve(): void {
+async function clearCurve(): Promise<void> {
   const item = currentCurve.value
   if (item === undefined || clipKey.value === null) return
-  if (!window.confirm(`清空「${item.label}」的曲线定义？强度值会保留，摘要将显示“未定义”。`)) return
+  if (files === undefined) return
+  // 确认期间目标可能被订阅切走（甚至切到未选片段/被清空）：先把已确认的目标定住。
+  const targetClip = clipKey.value
+  const targetCurve = curveKey.value
+  const initialTarget = getCurveTarget()
+  const choice = await files.confirm(
+    `清空「${item.label}」的曲线定义？`,
+    '强度值会保留，摘要将显示“未定义”。',
+    ['确认', '取消'],
+  )
+  if (choice !== 0) return
+  const currentTarget = getCurveTarget()
+  // 会话指针可被清空而本地 ref 仍停在旧片段，所以两者都要和确认时一致。
+  if (clipKey.value !== targetClip || curveKey.value !== targetCurve) return
+  if (currentTarget.clipKey !== initialTarget.clipKey || currentTarget.key !== initialTarget.key) return
   const outcome = ctx.commands.commit({
     kind: 'object.setValue',
-    clipKey: clipKey.value,
-    path: curveKey.value,
+    clipKey: targetClip,
+    path: targetCurve,
     value: null,
   })
   if (!outcome.ok) {

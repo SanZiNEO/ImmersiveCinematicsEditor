@@ -1339,6 +1339,23 @@ async function main(): Promise<void> {
         && !/core\/doc\/(store|io|validate)\.ts/.test(pluginJoined),
       pluginJoined.match(/from '[^']+'/g)?.filter((line) => line.includes('workbench/app') || line.includes('doc/store')).slice(0, 5),
     )
+
+    const pluginUiJoined = (await Promise.all(
+      (await listFiles('../plugins/', (name) => name.endsWith('.vue'))).map((file) => readWorkbench(file)),
+    )).join('\n')
+    // allJoined 只覆盖 workbench/：渲染入口与特性层也是渲染进程，必须一并排查。
+    const rendererJoined = (await Promise.all([
+      ...(await listFiles('../app/', (name) => name.endsWith('.ts') || name.endsWith('.vue'))),
+      ...(await listFiles('../core/', (name) => name.endsWith('.ts') || name.endsWith('.vue'))),
+      ...(await listFiles('../features/', (name) => name.endsWith('.ts') || name.endsWith('.vue'))),
+    ].map((file) => readWorkbench(file)))).join('\n')
+    check(
+      '04 渲染层无原生阻塞确认 / 警告（统一走应用内确认卡片）',
+      !/window\.(confirm|alert)\s*\(/.test(allJoined)
+        && !/window\.(confirm|alert)\s*\(/.test(pluginJoined)
+        && !/window\.(confirm|alert)\s*\(/.test(pluginUiJoined)
+        && !/window\.(confirm|alert)\s*\(/.test(rendererJoined),
+    )
   }
 
   // ── 9. 参考插件与 builtin 清单（04-11） ──────────────────────────────

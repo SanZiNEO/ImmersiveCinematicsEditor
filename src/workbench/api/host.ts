@@ -24,6 +24,8 @@ export interface WindowPort {
   onCloseRequest(listener: () => void): () => void
   /** 放行一次关闭（只在 `UnsavedGuard` 确认后调用）。 */
   confirmClose(): void
+  /** 取消本次关闭请求（保留窗口，不退出）。 */
+  cancelClose?(): void
 }
 
 /** 字幕文件选择结果（路径必须来自本次对话框批准；renderer 不拼路径）。 */

@@ -8,6 +8,7 @@ import type { JsonObject, JsonValue } from '../../../core/doc/types.ts'
 import type { ClipTiming } from '../../../features/effects/rows.ts'
 import type { PropertyRow } from '../../../features/effects/types.ts'
 import { usePanelContext } from '../../../workbench/host/panelContext.ts'
+import { FILE_DIALOG_PORT } from '../../../workbench/api/tokens.ts'
 import { audioCategoryNotice } from '../shared/audioSpec.ts'
 import { commitStaticValue, currentValueOf } from '../shared/fieldOps.ts'
 
@@ -20,6 +21,7 @@ const props = defineProps<{
 }>()
 
 const ctx = usePanelContext()
+const files = ctx.services.get(FILE_DIALOG_PORT)
 const error = ref('')
 const notice = ref('')
 
@@ -91,7 +93,7 @@ const crossNotice = computed(() => {
   return audioCategoryNotice({ category: category.value, positionMode: positionMode.value, attenuation: attenuation.value })
 })
 
-function onChange(event: Event): void {
+async function onChange(event: Event): Promise<void> {
   const target = event.target as HTMLSelectElement
   const next = target.value
   const previous = current.value
@@ -102,9 +104,20 @@ function onChange(event: Event): void {
       ? (sound as Record<string, JsonValue>).value
       : undefined
     const hasSound = typeof soundValue === 'string' && soundValue.trim() !== ''
-    if (hasSound && !window.confirm('切换 source 会保留现有 sound 文本，但它可能不再匹配新的取值域。继续？')) {
-      target.value = previous
-      return
+    if (hasSound) {
+      if (files === undefined) {
+        target.value = previous
+        return
+      }
+      const choice = await files.confirm(
+        '切换 source？',
+        '现有 sound 文本会保留，但它可能不再匹配新的取值域。',
+        ['确认', '取消'],
+      )
+      if (choice !== 0) {
+        target.value = previous
+        return
+      }
     }
   }
   const outcome = commitStaticValue(ctx.commands, props.row, next as JsonValue)

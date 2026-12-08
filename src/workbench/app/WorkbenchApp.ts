@@ -20,7 +20,7 @@ import { cloneJson } from '../../core/doc/json.ts'
 import type { ValidationTransport } from '../../core/doc/validate.ts'
 import type { DiagnosticSink } from '../api/diagnostics.ts'
 import { CORE_PAGE_IDS } from '../api/ids.ts'
-import type { HostPort } from '../api/host.ts'
+import type { FileDialogPort, HostPort } from '../api/host.ts'
 import type { LayoutFile } from '../api/layout.ts'
 import type { ServiceRegistry } from '../api/services.ts'
 import {
@@ -98,6 +98,7 @@ import { ShellActions } from '../shell/actions.ts'
 import { WEBUI_MESSAGE } from '../host/webui/protocol.ts'
 import { PageRouterImpl } from '../shell/pageRouter.ts'
 import { focusElement } from '../shell/focusRegions.ts'
+import { hasInAppConfirmHost, requestInAppConfirm } from '../shell/confirmBus.ts'
 import { BUILTIN_PLUGINS } from '../../plugins/builtin.ts'
 import { ensureTimelineController, peekTimelineController } from '../../plugins/core.timeline/state.ts'
 import { startSelectionPanelSync } from './SelectionPanelSync.ts'
@@ -193,12 +194,27 @@ export class WorkbenchApp {
   readonly docTransport: DocTransport & ValidationTransport
 
   private readonly serviceRegistry: ServiceRegistryImpl
+  /** 文件端口唯一包装：应用内确认卡片优先，没有挂载宿主（浏览器 dev / 测试）时才回落原生确认。 */
+  private readonly fileDialogPort: FileDialogPort
 
   constructor(options: { host?: HostPort; plugins?: PluginManifest[] } = {}) {
     this.serviceRegistry = new ServiceRegistryImpl()
     this.services = this.serviceRegistry
     this.diagnostics = new DiagnosticsStore()
     this.host = options.host ?? createHost()
+    this.fileDialogPort = {
+      openScript: () => this.host.files.openScript(),
+      openFolder: () => this.host.files.openFolder(),
+      saveScript: (defaultPath) => this.host.files.saveScript(defaultPath),
+      importTheme: () => this.host.files.importTheme(),
+      confirm: (message, detail, buttons) =>
+        hasInAppConfirmHost()
+          ? requestInAppConfirm(message, detail, buttons)
+          : this.host.files.confirm(message, detail, buttons),
+      readText: (path) => this.host.files.readText(path),
+      pickSubtitleFile: () => this.host.files.pickSubtitleFile(),
+      readSubtitleFile: (path, encoding) => this.host.files.readSubtitleFile(path, encoding),
+    }
     this.fieldCatalog = buildCatalog()
     // 稳定 facade：DocumentServiceImpl / CATALOG_SERVICE / 面板都拿同一个对象，
     // Schema 导入只在 facade 内替换当前索引，不 remove / re-provide、不重建工作台。
@@ -473,7 +489,7 @@ export class WorkbenchApp {
     })
     this.shellActions = new ShellActions({
       documents: this.documents,
-      files: this.host.files,
+      files: this.fileDialogPort,
       host: this.host,
       router: this.router,
       preferences: this.preferences,
@@ -652,7 +668,7 @@ export class WorkbenchApp {
     this.serviceRegistry.provide(DIAGNOSTICS_SERVICE, this.diagnostics)
     this.serviceRegistry.provide(HOST_SERVICE, this.host)
     this.serviceRegistry.provide(WINDOW_PORT, this.host.window)
-    this.serviceRegistry.provide(FILE_DIALOG_PORT, this.host.files)
+    this.serviceRegistry.provide(FILE_DIALOG_PORT, this.fileDialogPort)
     this.serviceRegistry.provide(PREFERENCES_SERVICE, this.preferences)
     this.serviceRegistry.provide(I18N_SERVICE, this.i18n)
     this.serviceRegistry.provide(THEME_REGISTRY, this.themes)
