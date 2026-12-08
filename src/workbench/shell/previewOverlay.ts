@@ -1,11 +1,12 @@
 /**
  * 预览覆盖层几何上报（ingame 宿主）。
  *
- * 只做 DOM 测量、遮挡计算与节流，不依赖 WebSocket / 预览解码：
- * - 监听预览面尺寸、窗口 resize、滚动（含任意滚动容器）、DOM 变化与周期轻检查；
+ * 只做 DOM 测量、遮挡计算与帧合并，不依赖 WebSocket / 预览解码：
+ * - 观察预览面与根元素尺寸、窗口 resize、滚动（含任意滚动容器）；
+ * - DOM 变动只检查新增/移除节点自身及其子树是否命中遮挡候选或原生 `dialog`；
+ * - 指针按下、点击与按键只用于在 Vue 处理后的下一帧复核 CSS 显隐，不跟踪拖动；
  * - 所有变化合并到一帧 rAF，且与上次已上报的状态完全一致时不重复发送；
- * - mutation / resize 立即失效 `position: fixed` 候选缓存，新出现的固定层下一帧即可上报；
- * - 非预览面内的遮挡候选经 `elementsFromPoint` 实地叠层校验，排除位于预览面之后的元素；
+ * - 候选只来自显式遮挡选择器与原生 `dialog[open]`，相交后再做样式与命中叠层校验；
  * - 不可见、≤1px 或被模态遮罩完全覆盖时上报 `visible: false`，仍携带预览面真实矩形；
  * - 释放或预览面已不存在时上报零矩形隐藏。
  */
@@ -18,20 +19,15 @@ export interface PreviewOverlayWatchOptions {
   readonly surface: HTMLElement
   /** 状态上报；实现侧负责并发合并与 `keepalive` 发送。 */
   readonly update: (state: PreviewOverlayState) => void
-  /** 周期轻检查间隔；缺省 500ms。 */
-  readonly intervalMs?: number
 }
 
-const DEFAULT_INTERVAL_MS = 500
-/** 兜底扫描 `position: fixed` 高层的间隔（仅扫与预览面相交的元素）。 */
-const FIXED_SCAN_INTERVAL_MS = 1000
 /** 视为“完全覆盖”的覆盖率阈值。 */
 const FULL_COVER_RATIO = 0.9999
 
 /**
  * 明确列出的遮挡候选。
  *
- * 前七个是跨宿主语义；其余是本项目实际 DOM 类名：
+ * 前五个是跨宿主语义；其余是本项目实际 DOM 类名：
  * 顶栏下拉（`.menu-list`）、时间轴/脚本图/分组右键菜单、命令面板、
  * 通用遮罩与弹窗、覆盖层预设、停靠拖拽高亮与提示、悬停卡片等。
  */
@@ -74,6 +70,9 @@ const OCCLUDER_SELECTOR = [
   '.props-panel__popover',
   '.slot-picker',
 ].join(',')
+
+/** 变动子树里值得复核的元素：显式候选或原生 `dialog`。 */
+const OCCLUDER_TRIGGER_SELECTOR = `${OCCLUDER_SELECTOR},dialog`
 
 function zeroRect(): PreviewOverlayRect {
   return { x: 0, y: 0, width: 0, height: 0 }
@@ -130,28 +129,6 @@ function isStyleVisible(style: CSSStyleDeclaration): boolean {
   if (style.visibility === 'hidden' || style.visibility === 'collapse') return false
   if (style.opacity !== '' && Number.parseFloat(style.opacity) === 0) return false
   return true
-}
-
-function isFullyTransparent(color: string): boolean {
-  const value = color.trim().toLowerCase()
-  if (value === '' || value === 'transparent') return true
-  const match = /^rgba?\((.*)\)$/.exec(value)
-  if (match === null) return false
-  const parts = match[1].split(/[\s,/]+/).filter((part) => part.length > 0)
-  if (parts.length < 4) return false
-  return Number.parseFloat(parts[3]) === 0
-}
-
-/** 兜底识别“真的画出来了”的高层：透明点击捕获层不算遮挡。 */
-function hasVisiblePaint(style: CSSStyleDeclaration): boolean {
-  if (style.backgroundImage !== 'none') return true
-  if (!isFullyTransparent(style.backgroundColor)) return true
-  if (style.boxShadow !== 'none') return true
-  if (style.outlineStyle !== 'none' && style.outlineWidth !== '0px') return true
-  return style.borderTopWidth !== '0px'
-    || style.borderRightWidth !== '0px'
-    || style.borderBottomWidth !== '0px'
-    || style.borderLeftWidth !== '0px'
 }
 
 function overlapOf(rect: DOMRect, surfaceRect: DOMRect): Overlap | null {
@@ -243,8 +220,7 @@ function stackOrderVsSurface(
 }
 
 /** 原生模态 `<dialog>` 的 `::backdrop` 覆盖整个视口，但伪元素无法测量。 */
-function hasOpenModalDialog(): boolean {
-  const dialogs = document.querySelectorAll('dialog[open]')
+function hasOpenModalDialog(dialogs: NodeListOf<HTMLElement>): boolean {
   for (const dialog of dialogs) {
     try {
       if (dialog.matches(':modal')) return true
@@ -259,19 +235,14 @@ function hasOpenModalDialog(): boolean {
 /**
  * 开始监听并上报 `.preview-surface` 的可见矩形与遮挡。
  *
- * @returns 释放函数：先立即上报零矩形隐藏，再移除全部监听。
+ * @returns 释放函数：停止全部监听与待执行帧，并无条件上报零矩形隐藏。
  */
 export function watchPreviewOverlay(options: PreviewOverlayWatchOptions): () => void {
   const { surface, update } = options
-  const intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS
 
   let disposed = false
   let frame: number | null = null
-  let timer: number | null = null
   let last: PreviewOverlayState | null = null
-  let fixedCandidates: HTMLElement[] = []
-  let fixedScannedAt = Number.NEGATIVE_INFINITY
-  let fixedDirty = true
 
   function measureSurface(): SurfaceGeometry | null {
     if (!surface.isConnected) return null
@@ -289,24 +260,15 @@ export function watchPreviewOverlay(options: PreviewOverlayWatchOptions): () => 
   }
 
   /**
-   * 兜底：扫出真正可见的 `position: fixed` 高层。
-   *
-   * 这里不按与预览面的相交过滤：几何每次上报都会重读，滚动只会改变相交关系，
-   * 不会引入新的固定层；新固定层只能通过 mutation / resize 出现。
+   * 新增/移除节点是否值得复核：自身或子树命中遮挡候选/原生 `dialog`，
+   * 或者正好是预览面自身及祖先（祖先移除后预览面即失效）。
    */
-  function scanFixedCandidates(): HTMLElement[] {
-    const result: HTMLElement[] = []
-    const elements = document.body.getElementsByTagName('*')
-    for (let index = 0; index < elements.length; index += 1) {
-      const element = elements[index] as HTMLElement
-      if (element === surface || element.contains(surface)) continue
-      const style = window.getComputedStyle(element)
-      if (style.position !== 'fixed' || !isStyleVisible(style)) continue
-      if (!hasVisiblePaint(style)) continue
-      if (style.zIndex !== 'auto' && Number.parseFloat(style.zIndex) < 0) continue
-      result.push(element)
-    }
-    return result
+  function affectsOverlay(node: Node): boolean {
+    if (node === surface) return true
+    if (!(node instanceof Element)) return false
+    if (node.contains(surface)) return true
+    return node.matches(OCCLUDER_TRIGGER_SELECTOR)
+      || node.querySelector(OCCLUDER_TRIGGER_SELECTOR) !== null
   }
 
   function emit(state: PreviewOverlayState): void {
@@ -327,18 +289,12 @@ export function watchPreviewOverlay(options: PreviewOverlayWatchOptions): () => 
       return
     }
 
-    const now = performance.now()
-    if (fixedDirty || now - fixedScannedAt >= FIXED_SCAN_INTERVAL_MS) {
-      fixedCandidates = scanFixedCandidates()
-      fixedScannedAt = now
-      fixedDirty = false
-    }
-
     const occluders: PreviewOverlayRect[] = []
     const seen = new Set<string>()
-    let covered = hasOpenModalDialog()
+    const dialogs = document.querySelectorAll<HTMLElement>('dialog[open]')
+    let covered = hasOpenModalDialog(dialogs)
 
-    const consider = (element: HTMLElement, known: boolean): void => {
+    const consider = (element: HTMLElement): void => {
       if (element === surface || element.contains(surface) || !element.isConnected) return
       const rect = element.getBoundingClientRect()
       if (rect.width <= 0 || rect.height <= 0) return
@@ -346,15 +302,12 @@ export function watchPreviewOverlay(options: PreviewOverlayWatchOptions): () => 
       if (overlap === null) return
       const style = window.getComputedStyle(element)
       if (!isStyleVisible(style)) return
-      if (!known && !hasVisiblePaint(style)) return
       if (style.zIndex !== 'auto' && Number.parseFloat(style.zIndex) < 0) return
 
       // 预览面内部的元素天然叠在画面上；其余候选必须由实际命中顺序证明在前。
       const insideSurface = surface.contains(element)
       if (!insideSurface && !isExplicitOccluder(element)) {
-        const order = stackOrderVsSurface(element, surface, overlap)
-        // 通用 fixed 候选必须证明在前；已知语义候选只在确认被预览面挡住时排除。
-        if (order === false || (order === null && !known)) return
+        if (stackOrderVsSurface(element, surface, overlap) === false) return
       }
 
       const x = clamp01((overlap.left - surfaceRect.left) / surfaceRect.width)
@@ -369,9 +322,12 @@ export function watchPreviewOverlay(options: PreviewOverlayWatchOptions): () => 
     }
 
     for (const element of document.querySelectorAll<HTMLElement>(OCCLUDER_SELECTOR)) {
-      consider(element, true)
+      consider(element)
     }
-    for (const element of fixedCandidates) consider(element, false)
+    for (const element of dialogs) {
+      // 已由显式选择器命中的原生弹窗不重复测量。
+      if (!element.matches(OCCLUDER_SELECTOR)) consider(element)
+    }
 
     emit({
       visible: !covered,
@@ -393,33 +349,50 @@ export function watchPreviewOverlay(options: PreviewOverlayWatchOptions): () => 
     })
   }
 
-  const invalidate = (): void => {
-    fixedDirty = true
-    schedule()
-  }
-
-  // 滚动只改变几何与相交关系，候选缓存不按相交过滤，逐帧重读即可。
-  const onScroll = (): void => schedule()
+  const onChange = (): void => schedule()
 
   const resizeObserver = typeof ResizeObserver === 'undefined'
     ? null
-    : new ResizeObserver(invalidate)
+    : new ResizeObserver(onChange)
   resizeObserver?.observe(surface)
   resizeObserver?.observe(document.documentElement)
 
-  const mutationObserver = new MutationObserver(invalidate)
-  mutationObserver.observe(document.body, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeFilter: ['class', 'style', 'open', 'hidden', 'aria-expanded', 'aria-hidden', 'data-fbo-occluder'],
+  const mutationObserver = new MutationObserver((records) => {
+    for (const record of records) {
+      const added = record.addedNodes
+      for (let index = 0; index < added.length; index += 1) {
+        if (affectsOverlay(added[index])) {
+          schedule()
+          return
+        }
+      }
+      const removed = record.removedNodes
+      for (let index = 0; index < removed.length; index += 1) {
+        if (affectsOverlay(removed[index])) {
+          schedule()
+          return
+        }
+      }
+    }
   })
+  mutationObserver.observe(document.body, { subtree: true, childList: true })
 
-  window.addEventListener('resize', invalidate, { passive: true })
-  window.addEventListener('scroll', onScroll, { passive: true, capture: true })
-  document.addEventListener('scroll', onScroll, { passive: true, capture: true })
-  window.visualViewport?.addEventListener('resize', invalidate, { passive: true })
-  timer = window.setInterval(schedule, intervalMs)
+  const onDialogToggle = (event: Event): void => {
+    if (event.target instanceof HTMLDialogElement) schedule()
+  }
+
+  // 几何变化：窗口/视口尺寸与任意滚动容器。
+  window.addEventListener('resize', onChange, { passive: true })
+  window.addEventListener('scroll', onChange, { passive: true, capture: true })
+  document.addEventListener('scroll', onChange, { passive: true, capture: true })
+  window.visualViewport?.addEventListener('resize', onChange, { passive: true })
+
+  // Vue 常在事件处理里同步更新显隐；事件捕获后复用下一帧复核，不监听 pointermove。
+  window.addEventListener('pointerdown', onChange, { passive: true, capture: true })
+  window.addEventListener('click', onChange, { passive: true, capture: true })
+  window.addEventListener('keydown', onChange, { passive: true, capture: true })
+  // 原生 showModal / close 不产生 childList 变动，用非冒泡的 toggle 事件补足。
+  document.addEventListener('toggle', onDialogToggle, true)
 
   schedule()
 
@@ -430,16 +403,16 @@ export function watchPreviewOverlay(options: PreviewOverlayWatchOptions): () => 
       cancelAnimationFrame(frame)
       frame = null
     }
-    if (timer !== null) {
-      window.clearInterval(timer)
-      timer = null
-    }
     resizeObserver?.disconnect()
     mutationObserver.disconnect()
-    window.removeEventListener('resize', invalidate)
-    window.removeEventListener('scroll', onScroll, true)
-    document.removeEventListener('scroll', onScroll, true)
-    window.visualViewport?.removeEventListener('resize', invalidate)
+    window.removeEventListener('resize', onChange)
+    window.removeEventListener('scroll', onChange, true)
+    document.removeEventListener('scroll', onChange, true)
+    window.visualViewport?.removeEventListener('resize', onChange)
+    window.removeEventListener('pointerdown', onChange, true)
+    window.removeEventListener('click', onChange, true)
+    window.removeEventListener('keydown', onChange, true)
+    document.removeEventListener('toggle', onDialogToggle, true)
     update(hiddenState())
   }
 }
