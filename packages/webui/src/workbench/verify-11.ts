@@ -1,5 +1,5 @@
 /**
- * 11 轮自检（真实入口）：`node --experimental-strip-types src/workbench/verify-11.ts`
+ * 11 轮自检（真实入口）：`node --experimental-strip-types packages/webui/src/workbench/verify-11.ts`
  *
  * 覆盖：
  * - 行为目录静态合同（27 触发器 / 12 规则条件 / 9 动作 / 5 调度 / 5 出口 / 区域形态 / 事件记录字段表）；
@@ -138,9 +138,9 @@ function groupEnd(title: string): void {
   groupFail = 0
 }
 
-const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url))
-const SRC_DIR = join(REPO_ROOT, 'src')
-const FIXTURE_DIR = join(REPO_ROOT, 'src/core/schema/fixtures/scripts')
+const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
+const SRC_DIR = join(REPO_ROOT, 'packages/webui/src')
+const FIXTURE_DIR = join(REPO_ROOT, 'packages/webui/src/core/schema/fixtures/scripts')
 
 // ── 目录合同（G1）─────────────────────────────────────────────────────────────
 
@@ -909,7 +909,7 @@ function staticGroup(): void {
     if (/tabId:\s*'behavior'/.test(source)) behaviorTabRefs.push(relative(REPO_ROOT, file))
   }
   check("tabId: 'behavior' 全仓仅一处注册", behaviorTabRefs.length === 1, behaviorTabRefs)
-  check('唯一注册位于 core.behavior/manifest.ts', behaviorTabRefs[0] === join('src/plugins/core.behavior/manifest.ts'), behaviorTabRefs)
+  check('唯一注册位于 core.behavior/manifest.ts', behaviorTabRefs[0] === join('packages/webui/src/plugins/core.behavior/manifest.ts'), behaviorTabRefs)
 
   // 边界 2：EventRecordEditor.vue 文件保留，但不被任何 plugins 引用；两个消费面板只挂摘要。
   const editorFiles = files.filter((file) => file.endsWith('EventRecordEditor.vue'))
@@ -991,12 +991,12 @@ function runSibling(rel: string): { ok: number; fail: number } {
 }
 
 function regressionGroup(): void {
-  const verifyCore = runSibling('src/core/doc/verify.ts')
+  const verifyCore = runSibling('packages/webui/src/core/doc/verify.ts')
   // 不钉历史条数：其它轮次会新增断言；这里只要求脚本实际执行过且无失败。
   check('verify.ts 回归通过（有断言且 fail=0）', verifyCore.ok > 0 && verifyCore.fail === 0, verifyCore)
-  const verify05 = runSibling('src/workbench/verify-05.ts')
+  const verify05 = runSibling('packages/webui/src/workbench/verify-05.ts')
   check('verify-05 基线可复跑', verify05.fail === 0, verify05)
-  const verify07 = runSibling('src/workbench/verify-07.ts')
+  const verify07 = runSibling('packages/webui/src/workbench/verify-07.ts')
   check('verify-07 基线 ok=598', verify07.ok === 598, verify07.ok)
 
   groupEnd('G9 回归')

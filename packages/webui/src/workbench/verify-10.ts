@@ -2,7 +2,7 @@
  * 10 轮自检：音频字段面 / 包络 / 空间与监听、调色字段面 / 曲线 / LUT / 层混合、
  * 媒体资源归一与 M01–M25 检查、静态/有帧写入路由。
  *
- * 运行：`node --experimental-strip-types src/workbench/verify-10.ts`
+ * 运行：`node --experimental-strip-types packages/webui/src/workbench/verify-10.ts`
  * 输出：`ok <描述>` / `FAIL <描述>：<实际>`，最后 `summary ok=<n> fail=<n>`。
  *
  * 只测纯函数与真实数据接口，不启动游戏、不读资源文件内容。

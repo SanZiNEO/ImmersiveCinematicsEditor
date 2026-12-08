@@ -1,5 +1,5 @@
 /**
- * G5：`src/core/*` 模块必须映射到具体 verify 入口。
+ * G5：`packages/webui/src/core/*` 模块必须映射到具体 verify 入口。
  *
  * 映射不是只写表：入口文件必须存在，且源码真的 import 了该模块。
  * 未映射的模块必须进豁免表（G5: <module> — 理由）。
@@ -17,7 +17,7 @@ function importsModule(entry: string, module: string): boolean {
   } catch {
     return false
   }
-  if (entry.startsWith(`src/core/${module}/`)) {
+  if (entry.startsWith(`packages/webui/src/core/${module}/`)) {
     return /from\s+'\.\/[^']+'/.test(source) || new RegExp(`from\\s+'\\.\\./${module}/`).test(source)
   }
   return new RegExp(`core/${module}/`).test(source)
@@ -27,7 +27,7 @@ function main(): void {
   const selfTest = selfTestCase()
   let modules: string[]
   try {
-    modules = readdirSync(join(REPO_ROOT, 'src/core'), { withFileTypes: true })
+    modules = readdirSync(join(REPO_ROOT, 'packages/webui/src/core'), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name)
       .sort()

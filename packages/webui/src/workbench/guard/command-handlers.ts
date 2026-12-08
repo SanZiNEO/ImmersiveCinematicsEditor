@@ -53,13 +53,13 @@ async function main(): Promise<void> {
     }
   }
 
-  for (const id of registeredLiterals(readText(join(REPO_ROOT, 'src/plugins/core.workbench/commands.ts')))) {
+  for (const id of registeredLiterals(readText(join(REPO_ROOT, 'packages/webui/src/plugins/core.workbench/commands.ts')))) {
     declared.set(id, 'core.workbench')
   }
-  for (const id of literalIds(readText(join(REPO_ROOT, 'src/plugins/core.script-graph/commands.ts')))) {
+  for (const id of literalIds(readText(join(REPO_ROOT, 'packages/webui/src/plugins/core.script-graph/commands.ts')))) {
     declared.set(id, 'core.script-graph')
   }
-  for (const id of literalIds(readText(join(REPO_ROOT, 'src/plugins/core.camera-inspect/index.ts')))) {
+  for (const id of literalIds(readText(join(REPO_ROOT, 'packages/webui/src/plugins/core.camera-inspect/index.ts')))) {
     declared.set(id, 'core.camera-inspect')
   }
 
@@ -92,7 +92,7 @@ async function main(): Promise<void> {
 
   const references: Array<{ id: string; source: string }> = []
   for (const dir of manifests.map((manifest) => manifest.id)) {
-    const manifestPath = join(REPO_ROOT, 'src/plugins', dir, 'manifest.ts')
+    const manifestPath = join(REPO_ROOT, 'packages/webui/src/plugins', dir, 'manifest.ts')
     let source = ''
     try {
       source = readText(manifestPath)

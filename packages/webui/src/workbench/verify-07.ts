@@ -1,5 +1,5 @@
 /**
- * 07 轮自检（真实入口）：`node --experimental-strip-types src/workbench/verify-07.ts`
+ * 07 轮自检（真实入口）：`node --experimental-strip-types packages/webui/src/workbench/verify-07.ts`
  *
  * 覆盖：timing、11 类几何校验与采样、路径集合引用完整性、分组命令原子性、
  * 三个形状生成器、数学模型校验、预览投影、序列化剥离、模组解析形态。
@@ -459,7 +459,7 @@ function main(): void {
     const invalid = cameraScript({ ...baseObjects(), 'position.x': { keyframes: [{ time: 0, value: 0 }, { time: 2, value: 1 }] } })
     const parsed = parseDoc(invalid, { metaKeys: metaKeys(catalog) })
     check('结构检查拒绝不在节点上的端点', parsed.ok)
-    const fixture = JSON.parse(readFileSync('src/workbench/fixtures/round07-script.json', 'utf8'))
+    const fixture = JSON.parse(readFileSync('packages/webui/src/workbench/fixtures/round07-script.json', 'utf8'))
     const fixtureDoc = parseDoc(fixture, { metaKeys: metaKeys(catalog) })
     check('07 夹具可被编辑器解析', fixtureDoc.ok, fixtureDoc)
     const fixtureViews = fixtureDoc.ok ? pathEntries(fixtureDoc.doc) : []

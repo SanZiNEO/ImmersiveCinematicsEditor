@@ -104,7 +104,7 @@ export class ConfigLoader {
 
   constructor(repoRoot: string) {
     this.repoRoot = repoRoot
-    this.e2eRoot = path.join(repoRoot, 'e2e-system')
+    this.e2eRoot = path.join(repoRoot, 'hosts', 'desktop', 'e2e-system')
     const defaultFile = path.join(this.e2eRoot, 'config', 'default.json')
     const raw = asObject(readJson(defaultFile), defaultFile)
 
@@ -120,7 +120,7 @@ export class ConfigLoader {
       ?? expandEnvVar(String(env.webuiTokenFile ?? ''))
 
     this.resolved = {
-      artifactsDir: path.resolve(repoRoot, String(raw.artifactsDir ?? 'e2e-system/artifacts')),
+      artifactsDir: path.resolve(repoRoot, String(raw.artifactsDir ?? 'hosts/desktop/e2e-system/artifacts')),
       defaultTimeoutMs: Number(raw.defaultTimeoutMs ?? 20000),
       launchTimeoutMs: Number(raw.launchTimeoutMs ?? 90000),
       ports: {
@@ -291,5 +291,5 @@ function readdirSafe(dir: string): string[] {
 
 export function repoRootFromUrl(metaUrl: string): string {
   const here = path.dirname(fileURLToPath(metaUrl))
-  return path.resolve(here, '..', '..')
+  return path.resolve(here, '..', '..', '..', '..')
 }

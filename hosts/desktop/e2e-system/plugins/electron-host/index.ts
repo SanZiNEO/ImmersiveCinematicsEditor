@@ -309,17 +309,17 @@ export function createElectronHostPlugin(options: ElectronHostPluginOptions = {}
         if (await portListening(port)) {
           throw new Error(
             `走查隔离端口 ${port} 已被占用（需要独占，不复用离线套件或其他应用的监听）。` +
-            `请结束占用 ${port} 的进程，或修改 e2e-system/config/default.json 的 ports.vite 后重试。`,
+            `请结束占用 ${port} 的进程，或修改 hosts/desktop/e2e-system/config/default.json 的 ports.vite 后重试。`,
           )
         }
       }
 
-      // 已打包/冒烟模式加载磁盘上的 dist/（或 asar 内的 dist/），不经过 dev server。
+      // 已打包/冒烟模式加载磁盘上的 packages/webui/dist/（或 asar 内的 packages/webui/dist/），不经过 dev server。
       if (packagedMode || smokeMode) {
         ctx.log(
           packagedMode
-            ? '已打包模式：跳过 Vite（应用直接加载 asar 内的 dist/）'
-            : '冒烟模式：跳过 Vite（应用直接加载 dist/）',
+            ? '已打包模式：跳过 Vite（应用直接加载 asar 内的 packages/webui/dist/）'
+            : '冒烟模式：跳过 Vite（应用直接加载 packages/webui/dist/）',
         )
       } else if (reviewMode || !(await probeHttp(port))) {
         ctx.log(`启动${reviewMode ? '隔离 ' : ''}vite: node ${viteBin} --config ${e2eViteConfig} --port ${port} --strictPort`)
@@ -353,9 +353,9 @@ export function createElectronHostPlugin(options: ElectronHostPluginOptions = {}
         IC_EDITOR_WORKSPACE: state.workspaceDir,
         IC_WEBUI_TOKEN_FILE: state.tokenFile,
       }
-      // 已打包/冒烟模式都不设 dev URL：让主进程走 loadFile(dist/index.html)。
+      // 已打包/冒烟模式都不设 dev URL：让主进程走 loadFile(packages/webui/dist/index.html)。
       // 冒烟必须验证"真正发出去的那份产物"，而不是 Vite 现编的源码——
-      // 否则破坏 dist 也测不出来（实测确认过这个漏洞）。
+      // 否则破坏 packages/webui/dist 也测不出来（实测确认过这个漏洞）。
       if (!packagedMode && !smokeMode) env.IC_EDITOR_DEV_URL = devUrl
       if (reviewMode) {
         // 外部 ELECTRON_RENDERER_URL 优先级高于 IC_EDITOR_DEV_URL；走查必须锁到隔离 Vite。

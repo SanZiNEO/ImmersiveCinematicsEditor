@@ -24,10 +24,10 @@ interface Allowed {
 }
 
 const ALLOWED: Allowed[] = [
-  { file: 'src/app/main.ts', line: 31, why: 'Reflect.get 读主题启动缓存，随后做形状窄化校验' },
-  { file: 'src/workbench/host/createHost.ts', line: 19, why: '宿主分流唯一入口，读桥选择 Electron / 浏览器宿主' },
-  { file: 'src/workbench/host/createHost.ts', line: 24, why: 'console.info 提示文本里的字样，不是读取' },
-  { file: 'src/workbench/app/WorkbenchApp.ts', line: 621, why: '读 webuiToken，失败回落 URL 查询串' },
+  { file: 'packages/webui/src/app/main.ts', line: 31, why: 'Reflect.get 读主题启动缓存，随后做形状窄化校验' },
+  { file: 'packages/webui/src/workbench/host/createHost.ts', line: 19, why: '宿主分流唯一入口，读桥选择 Electron / 浏览器宿主' },
+  { file: 'packages/webui/src/workbench/host/createHost.ts', line: 24, why: 'console.info 提示文本里的字样，不是读取' },
+  { file: 'packages/webui/src/workbench/app/WorkbenchApp.ts', line: 621, why: '读 webuiToken，失败回落 URL 查询串' },
 ]
 
 function main(): void {
@@ -48,13 +48,13 @@ function main(): void {
 
   if (selfTest === 'direct-window') {
     hits.push({
-      file: 'src/plugins/demo.kitchen-sink/settings/DemoSettingsSection.vue',
+      file: 'packages/webui/src/plugins/demo.kitchen-sink/settings/DemoSettingsSection.vue',
       line: 1,
       text: 'window.workbench.files.openScript(...)',
     })
   }
   if (selfTest === 'stale-whitelist') {
-    allowed.push({ file: 'src/app/main.ts', line: 999, why: '自测：过期白名单' })
+    allowed.push({ file: 'packages/webui/src/app/main.ts', line: 999, why: '自测：过期白名单' })
   }
 
   for (const hit of hits) {

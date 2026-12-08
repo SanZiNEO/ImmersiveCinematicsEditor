@@ -1,7 +1,7 @@
 /**
  * 05 服务层自检：图服务、关系写入、文档视图/会话。
  *
- * 运行：`node --experimental-strip-types src/workbench/verify-05.ts`
+ * 运行：`node --experimental-strip-types packages/webui/src/workbench/verify-05.ts`
  *
  * 用内存 `ScriptSource` + 内存 `DocTransport` 走真实服务实现：
  * `ScriptGraphService` / `ScriptMutationService` / `DocumentServiceImpl` / `GraphLayoutStore`。

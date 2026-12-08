@@ -6,10 +6,16 @@
  *   npm run schema:sync -- <path/to/schema.json>
  *   npm run schema:sync -- --export <path> --source-commit <sha>
  *   npm run schema:check -- <path/to/schema.json>
+ *   npm run schema:check
  *
  * 导出物是字段结构的唯一来源；`catalog/*.ts` 只作为 `sourceRef` / `doc` /
  * 非导出常量的一次性补丁。重新生成会保留上一次生成物里已有的元数据，
  * 新增字段直接进入目录，不需要手抄。
+ *
+ * 裸 `--check`（既无导出路径也无 `IC_SCHEMA_EXPORT`）默认核对仓库内的真实
+ * 导出夹具，并使用该夹具已核实的来源提交；显式导出路径或
+ * `--source-commit` / `IC_SCHEMA_SOURCE_COMMIT` 仍优先。`schema:sync`
+ * 不会采用默认导出物，仍需显式路径或 `IC_SCHEMA_EXPORT`。
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -18,14 +24,28 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
-const DEFAULT_OUT = join(repoRoot, 'src', 'core', 'schema', 'generated', 'catalog.json')
+const DEFAULT_OUT = join(repoRoot, 'packages', 'webui', 'src', 'core', 'schema', 'generated', 'catalog.json')
+const DEFAULT_CHECK_EXPORT = join(
+  repoRoot,
+  'packages',
+  'webui',
+  'src',
+  'core',
+  'schema',
+  'fixtures',
+  'import',
+  'real-export.json',
+)
+const DEFAULT_CHECK_SOURCE_COMMIT = 'e19ae6a963ed9bea6476fb11ac4f59a97fc1025f'
 
 function usage(exitCode = 2) {
   console.error(`用法: node --experimental-strip-types scripts/sync-schema-catalog.mjs <schema.json> [--check]
        [--export <path>] [--source-commit <sha>] [--out <path>]
 
 默认输出: ${DEFAULT_OUT}
-来源提交缺省读取导出文件所在仓库的 git HEAD，读不到时写 unknown。`)
+来源提交缺省读取导出文件所在仓库的 git HEAD，读不到时写 unknown。
+裸 --check 且未指定导出物时，默认核对 ${DEFAULT_CHECK_EXPORT}，
+来源提交缺省为 ${DEFAULT_CHECK_SOURCE_COMMIT}（该夹具已核实的来源）。`)
   process.exit(exitCode)
 }
 
@@ -59,11 +79,16 @@ function parseArgs(argv) {
   if (exportPath === '') {
     exportPath = process.env.IC_SCHEMA_EXPORT ?? ''
   }
+  const usedDefaultCheckExport = check && exportPath === ''
+  if (usedDefaultCheckExport) {
+    exportPath = DEFAULT_CHECK_EXPORT
+  }
   return {
     exportPath: exportPath === '' ? '' : resolve(exportPath),
     out: out === '' ? DEFAULT_OUT : resolve(out),
     sourceCommit,
     check,
+    usedDefaultCheckExport,
   }
 }
 
@@ -119,19 +144,19 @@ if (!existsSync(options.exportPath)) {
 }
 
 const { catalogFromSchemaGet } = await import(
-  new URL('../src/core/schema/reconcile.ts', import.meta.url).href
+  new URL('../packages/webui/src/core/schema/reconcile.ts', import.meta.url).href
 )
 const { buildLegacyCatalog } = await import(
-  new URL('../src/core/schema/legacyCatalog.ts', import.meta.url).href
+  new URL('../packages/webui/src/core/schema/legacyCatalog.ts', import.meta.url).href
 )
 const { mergeGeneratedCatalog } = await import(
-  new URL('../src/core/schema/generatedCatalog.ts', import.meta.url).href
+  new URL('../packages/webui/src/core/schema/generatedCatalog.ts', import.meta.url).href
 )
 const { indexCatalog } = await import(
-  new URL('../src/core/schema/index.ts', import.meta.url).href
+  new URL('../packages/webui/src/core/schema/index.ts', import.meta.url).href
 )
 const { validateCatalog } = await import(
-  new URL('../src/core/schema/validate.ts', import.meta.url).href
+  new URL('../packages/webui/src/core/schema/validate.ts', import.meta.url).href
 )
 
 let schema
@@ -151,7 +176,9 @@ try {
 
 const sourceCommit = options.sourceCommit
   || process.env.IC_SCHEMA_SOURCE_COMMIT
-  || detectSourceCommit(options.exportPath)
+  || (options.usedDefaultCheckExport
+    ? DEFAULT_CHECK_SOURCE_COMMIT
+    : detectSourceCommit(options.exportPath))
 
 let previous
 if (existsSync(options.out)) {
@@ -192,7 +219,10 @@ if (options.check) {
     process.exit(1)
   }
   const current = await readFile(options.out, 'utf8')
-  if (current === text) {
+  // Windows Git 工作树按 autocrlf 检出为 CRLF；只接受标准 CRLF，混合行尾仍视为不一致。
+  const isCurrent = current === text
+    || (current.includes('\r\n') && current === text.replaceAll('\n', '\r\n'))
+  if (isCurrent) {
     console.log(`schema:check OK sourceCommit=${sourceCommit} out=${options.out}`)
     console.log(`  ${JSON.stringify(summary)}`)
     process.exit(0)

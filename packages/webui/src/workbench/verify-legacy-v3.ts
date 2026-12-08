@@ -2,7 +2,7 @@
  * 旧版（version 3 / 0.3.5）脚本扫描转换自检。
  *
  * 不触碰真实工作区：转换用内存 fixture，备份/写回用系统临时目录。
- * 运行：node --experimental-strip-types src/workbench/verify-legacy-v3.ts
+ * 运行：node --experimental-strip-types packages/webui/src/workbench/verify-legacy-v3.ts
  */
 import { createRequire } from 'node:module'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'

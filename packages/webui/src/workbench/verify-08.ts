@@ -1,5 +1,5 @@
 /**
- * 08 轮自检（真实入口）：`node --experimental-strip-types src/workbench/verify-08.ts`
+ * 08 轮自检（真实入口）：`node --experimental-strip-types packages/webui/src/workbench/verify-08.ts`
  *
  * 覆盖：叠化与参数过渡模型、lane 视图模型、连续性诊断、玩家移动预演、回放状态机，
  * 以及叠化命令在真实 `DocStore` 上的提交结果。

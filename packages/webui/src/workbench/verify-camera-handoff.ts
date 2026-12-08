@@ -1,7 +1,7 @@
 /**
  * 相机交接（`meta.camera_handoff`）独立自检入口。
  *
- * 运行：`node --experimental-strip-types src/workbench/verify-camera-handoff.ts`
+ * 运行：`node --experimental-strip-types packages/webui/src/workbench/verify-camera-handoff.ts`
  *
  * 覆盖：
  * - 02 目录登记（类型 / 缺省 / hasDefault:false / 原键拼写）与 metaKeys；

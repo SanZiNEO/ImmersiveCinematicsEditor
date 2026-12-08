@@ -67,11 +67,11 @@ const STORAGE_NAMESPACES = ['themes', 'drafts']
 const APPEARANCES = new Set(['dark', 'light', 'high-contrast'])
 const MENU_GROUPS = ['file', 'edit', 'view', 'plugins', 'help']
 
-const DIST_ROOT = path.join(__dirname, '..', 'dist')
+const DIST_ROOT = path.join(__dirname, '..', '..', '..', 'packages', 'webui', 'dist')
 const PRELOAD_PATH = path.join(__dirname, 'preload.cjs')
-/** 运行时窗口/任务栏图标（构建产物里随 electron/ 一起打包）。 */
+/** 运行时窗口/任务栏图标（构建产物里随 hosts/desktop/electron/ 一起打包）。 */
 const WINDOW_ICON_PATH = path.join(__dirname, 'icon.png')
-// 可选：dev server URL（正常 `electron .` 加载 dist；开发时可指向 vite）。
+// 可选：dev server URL（正常 `electron .` 加载 packages/webui/dist；开发时可指向 vite）。
 const DEV_SERVER_URL = process.env.ELECTRON_RENDERER_URL || process.env.IC_EDITOR_DEV_URL || ''
 
 let mainWindow = null
@@ -1268,7 +1268,7 @@ function mcpStatus() {
 function mcpStdioRoot() {
   return app.isPackaged
     ? path.join(process.resourcesPath, 'mcp')
-    : path.join(__dirname, '..', 'tool', 'mcp')
+    : path.join(__dirname, '..', '..', '..', 'tool', 'mcp')
 }
 
 /**

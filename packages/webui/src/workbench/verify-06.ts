@@ -1,7 +1,7 @@
 /**
  * 06 轮共享交互机制自检。
  *
- * 运行：`node --experimental-strip-types src/workbench/verify-06.ts`
+ * 运行：`node --experimental-strip-types packages/webui/src/workbench/verify-06.ts`
  * 输出：每条断言一行 `ok   <描述>` / `FAIL <描述>：<实际值>`，最后 `summary ok=<n> fail=<n>`。
  *
  * 覆盖：

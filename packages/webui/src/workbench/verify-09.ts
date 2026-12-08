@@ -1,5 +1,5 @@
 /**
- * 09 轮自检（真实入口）：`node --experimental-strip-types src/workbench/verify-09.ts`
+ * 09 轮自检（真实入口）：`node --experimental-strip-types packages/webui/src/workbench/verify-09.ts`
  *
  * 覆盖：字段面矩阵 / 层切换（只删不加 + 一次撤销）/ 颜色与渐变与遮罩 / 图片几何 /
  * 字幕 @lang / 画幅 / 层级与同轨重叠 / 预设注册与原子应用 / round-trip / 文档与模组状态。
@@ -103,7 +103,7 @@ import activate from '../plugins/core.overlay/index.ts'
 import { ensureExplicitLayerTypeCommands } from '../plugins/core.overlay/commit.ts'
 import { check, counts, exitCode, format, notRun } from './verify-kit.ts'
 
-const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url))
+const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 const MODULE_ROOT_ENV = (process.env.IC_MODULE_ROOT ?? '').trim()
 const MODULE_ROOT = MODULE_ROOT_ENV !== '' ? MODULE_ROOT_ENV : join(dirname(REPO_ROOT), 'ImmersiveCinematics')
 
@@ -803,7 +803,7 @@ function roundTripSection(service: DocumentServiceImpl): void {
 }
 
 function docsSection(): void {
-  const planDir = fileURLToPath(new URL('../../plan/09/', import.meta.url))
+  const planDir = fileURLToPath(new URL('../../../../plan/complete/09/', import.meta.url))
   const files = readdirSync(planDir).filter((name) => name.endsWith('.md'))
   check('09 文档数量 10（README + 9 任务）', files.length === 10, files)
   const readme = readFileSync(`${planDir}README.md`, 'utf8')

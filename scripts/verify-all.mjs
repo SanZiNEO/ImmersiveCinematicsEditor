@@ -10,21 +10,21 @@ const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 
 // 顺序固定：先九个自检（第一项是 verify.ts，不是 verify-01.ts），再六个守卫。
 const ITEMS = [
-  ['verify', 'src/workbench/verify.ts'],
-  ['verify-05', 'src/workbench/verify-05.ts'],
-  ['verify-06', 'src/workbench/verify-06.ts'],
-  ['verify-07', 'src/workbench/verify-07.ts'],
-  ['verify-08', 'src/workbench/verify-08.ts'],
-  ['verify-09', 'src/workbench/verify-09.ts'],
-  ['verify-10', 'src/workbench/verify-10.ts'],
-  ['verify-11', 'src/workbench/verify-11.ts'],
-  ['verify-12', 'src/workbench/verify-12.ts'],
-  ['guard/plugin-registry', 'src/workbench/guard/plugin-registry.ts'],
-  ['guard/command-handlers', 'src/workbench/guard/command-handlers.ts'],
-  ['guard/page-registry', 'src/workbench/guard/page-registry.ts'],
-  ['guard/host-boundary', 'src/workbench/guard/host-boundary.ts'],
-  ['guard/core-coverage', 'src/workbench/guard/core-coverage.ts'],
-  ['guard/exemptions-guard', 'src/workbench/guard/exemptions-guard.ts'],
+  ['verify', 'packages/webui/src/workbench/verify.ts'],
+  ['verify-05', 'packages/webui/src/workbench/verify-05.ts'],
+  ['verify-06', 'packages/webui/src/workbench/verify-06.ts'],
+  ['verify-07', 'packages/webui/src/workbench/verify-07.ts'],
+  ['verify-08', 'packages/webui/src/workbench/verify-08.ts'],
+  ['verify-09', 'packages/webui/src/workbench/verify-09.ts'],
+  ['verify-10', 'packages/webui/src/workbench/verify-10.ts'],
+  ['verify-11', 'packages/webui/src/workbench/verify-11.ts'],
+  ['verify-12', 'packages/webui/src/workbench/verify-12.ts'],
+  ['guard/plugin-registry', 'packages/webui/src/workbench/guard/plugin-registry.ts'],
+  ['guard/command-handlers', 'packages/webui/src/workbench/guard/command-handlers.ts'],
+  ['guard/page-registry', 'packages/webui/src/workbench/guard/page-registry.ts'],
+  ['guard/host-boundary', 'packages/webui/src/workbench/guard/host-boundary.ts'],
+  ['guard/core-coverage', 'packages/webui/src/workbench/guard/core-coverage.ts'],
+  ['guard/exemptions-guard', 'packages/webui/src/workbench/guard/exemptions-guard.ts'],
 ]
 
 const RESULT_RE = /FAIL|NOT RUN|BLOCKED/

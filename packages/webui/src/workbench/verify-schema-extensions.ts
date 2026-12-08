@@ -1,7 +1,7 @@
 /**
  * Issue #4 独立验收：第三方片段类型 / 对象扩展 / 触发器与规则共用 judgment。
  *
- * 运行：`node --experimental-strip-types src/workbench/verify-schema-extensions.ts`
+ * 运行：`node --experimental-strip-types packages/webui/src/workbench/verify-schema-extensions.ts`
  *
  * 覆盖真实公开入口：
  * - Schema：`SchemaExporter.exportAll()` 新 wire（`tracks.<id>.clipTypes / extensions`、

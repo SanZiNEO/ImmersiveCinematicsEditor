@@ -1,7 +1,7 @@
 /**
  * 示例脚本资源自检：文件可编辑、随包分发，并验证首次新建消费模板。
  *
- * 运行：node --experimental-strip-types src/workbench/verify-demo-template.ts
+ * 运行：node --experimental-strip-types packages/webui/src/workbench/verify-demo-template.ts
  */
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -12,9 +12,9 @@ import { metaKeys } from '../core/doc/keys.ts'
 import { DocStore } from '../core/doc/store.ts'
 import { buildCatalog, indexCatalog } from '../core/schema/index.ts'
 
-const ROOT = fileURLToPath(new URL('../../', import.meta.url))
-const DEMO_URL = new URL('../../example/demo.json', import.meta.url)
-const BUILDER_URL = new URL('../../electron-builder.yml', import.meta.url)
+const ROOT = fileURLToPath(new URL('../../../../', import.meta.url))
+const DEMO_URL = new URL('../../../../example/demo.json', import.meta.url)
+const BUILDER_URL = new URL('../../../../hosts/desktop/electron-builder.yml', import.meta.url)
 
 let ok = 0
 let fail = 0

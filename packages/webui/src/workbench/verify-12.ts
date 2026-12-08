@@ -8,7 +8,7 @@
  * 本文件只做**编排与静态边界**：各能力的断言在 `verify12/*.ts`，回归复用既有脚本，
  * 不复制它们的断言内容。
  *
- * 运行：`node --experimental-strip-types src/workbench/verify-12.ts`（或 `npm run verify:12`）。
+ * 运行：`node --experimental-strip-types packages/webui/src/workbench/verify-12.ts`（或 `npm run verify:12`）。
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
@@ -29,7 +29,7 @@ import { runGeometryTools } from './verify12/geometry.ts'
 import { runCurveTools } from './verify12/curve.ts'
 import { runSubtitles } from './verify12/subtitles.ts'
 
-const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url))
+const REPO_ROOT = fileURLToPath(new URL('../../../..', import.meta.url))
 
 const runner = createCheckRunner()
 const check: CheckFn = runner.check
@@ -70,16 +70,16 @@ function sourceFiles(relDirs: readonly string[]): string[] {
 }
 
 const round12Dirs = [
-  'src/features/templates',
-  'src/features/generation',
-  'src/features/flight',
-  'src/features/geometry',
-  'src/features/subtitles',
-  'src/plugins/core.templates',
-  'src/plugins/core.flight',
-  'src/plugins/core.geometry',
-  'src/plugins/core.subtitles',
-  'src/workbench/verify12',
+  'packages/webui/src/features/templates',
+  'packages/webui/src/features/generation',
+  'packages/webui/src/features/flight',
+  'packages/webui/src/features/geometry',
+  'packages/webui/src/features/subtitles',
+  'packages/webui/src/plugins/core.templates',
+  'packages/webui/src/plugins/core.flight',
+  'packages/webui/src/plugins/core.geometry',
+  'packages/webui/src/plugins/core.subtitles',
+  'packages/webui/src/workbench/verify12',
 ] as const
 
 /** 去掉注释后的源码（静态扫描只看真实代码，避免把"我们不许写 X"的注释当成 X）。 */
@@ -101,13 +101,13 @@ function staticBoundaryGroup(): void {
   check('12 轮新增源文件可读（≥ 40 个）', texts.length >= 40, texts.length)
 
   // 1) 字幕样式字段面：编译产物只允许 09-05 已定义的字段（E 的断言用常量表，这里核对常量表本身）。
-  const compileSource = texts.find((item) => item.rel === 'src/features/subtitles/compile.ts')?.text ?? ''
+  const compileSource = texts.find((item) => item.rel === 'packages/webui/src/features/subtitles/compile.ts')?.text ?? ''
   const forbiddenStyleFields = ['font_family', 'font_size', 'color', 'stroke', 'outline', 'shadow', 'background', 'align', 'text_align', 'bold', 'italic']
   const styleHits = forbiddenStyleFields.filter((key) => new RegExp(`'${key}'|\\.${key}\\b`).test(compileSource))
   check('字幕编译不写样式类字段（颜色/字体/描边/对齐/背景）', styleHits.length === 0, styleHits)
 
   // 2) 模板产物不带片段级转场：模板源码里不出现片段级转场键。
-  const templateTexts = texts.filter((item) => item.rel.startsWith('src/features/templates/'))
+  const templateTexts = texts.filter((item) => item.rel.startsWith('packages/webui/src/features/templates/'))
   const transitionHits = templateTexts.filter((item) =>
     /['"](?:transition|crossfade|transition_duration|transition_curve)['"]/.test(item.text))
   check('模板产物无片段级 transition/crossfade 键', transitionHits.length === 0, transitionHits.map((item) => item.rel))
@@ -123,7 +123,7 @@ function staticBoundaryGroup(): void {
 
   // 5) 插件只走 api 端口面：新插件目录不直接 import 文档 store / 宿主实现
   //    （`workbench/host/panelContext.ts` 是 04 提供给面板的合法端口，不算宿主实现）。
-  const pluginTexts = texts.filter((item) => item.rel.startsWith('src/plugins/'))
+  const pluginTexts = texts.filter((item) => item.rel.startsWith('packages/webui/src/plugins/'))
   const storeImports = pluginTexts.filter((item) => {
     if (item.text.includes('workbench/host/panelContext')) {
       const withoutPanelContext = item.text.split('workbench/host/panelContext').join('')
@@ -192,17 +192,17 @@ function runSibling(rel: string): { ok: number; fail: number; tail: string } {
 /** 回归组。 */
 function regressionGroup(): void {
   group('回归（01–11 既有自检）')
-  const core = runSibling('src/core/doc/verify.ts')
+  const core = runSibling('packages/webui/src/core/doc/verify.ts')
   check('core/doc/verify.ts 基线 ok=198', core.ok === 198, core)
 
-  const shell = runSibling('src/workbench/verify.ts')
+  const shell = runSibling('packages/webui/src/workbench/verify.ts')
   check('verify.ts 插件与外壳自检 fail=0', shell.fail === 0, shell)
 
-  const pathRound = runSibling('src/workbench/verify-07.ts')
+  const pathRound = runSibling('packages/webui/src/workbench/verify-07.ts')
   check('verify-07 基线 ok=598（07 路径未被 12 轮改写）', pathRound.ok === 598, pathRound)
 
   for (const round of ['05', '06', '08', '09', '10', '11'] as const) {
-    const sibling = runSibling(`src/workbench/verify-${round}.ts`)
+    const sibling = runSibling(`packages/webui/src/workbench/verify-${round}.ts`)
     check(`verify-${round} fail=0`, sibling.fail === 0, sibling)
   }
 }

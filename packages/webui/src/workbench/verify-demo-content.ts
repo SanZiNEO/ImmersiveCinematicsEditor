@@ -1,14 +1,14 @@
 /**
  * 内置示例内容自检：旧格式迁移、相机轨道压缩、常量关键帧组收敛与画面等价。
  *
- * 运行：node --experimental-strip-types src/workbench/verify-demo-content.ts
+ * 运行：node --experimental-strip-types packages/webui/src/workbench/verify-demo-content.ts
  */
 import { readFile } from 'node:fs/promises'
 import { parseDoc } from '../core/doc/parse.ts'
 import { metaKeys } from '../core/doc/keys.ts'
 import { buildCatalog, indexCatalog } from '../core/schema/index.ts'
 
-const DEMO_URL = new URL('../../example/demo.json', import.meta.url)
+const DEMO_URL = new URL('../../../../example/demo.json', import.meta.url)
 const BASELINE = process.env.IC_DEMO_BASELINE
   ?? 'D:/mc/.minecraft/versions/ImmersiveCinematics/immersive_cinematics/scripts/embers_300s.json'
 const CANONICAL_LAYERS = new Set([

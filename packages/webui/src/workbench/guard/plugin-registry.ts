@@ -1,5 +1,5 @@
 /**
- * G1：`src/plugins/*` 一级目录 ↔ `builtin.ts` 静态登记双向守卫。
+ * G1：`packages/webui/src/plugins/*` 一级目录 ↔ `builtin.ts` 静态登记双向守卫。
  *
  * - 磁盘有、登记无、且不在豁免表 → FAIL
  * - 登记有、磁盘无 → FAIL（孤儿登记不接受豁免）

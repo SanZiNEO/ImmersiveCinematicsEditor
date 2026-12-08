@@ -1,13 +1,13 @@
 /**
  * 守卫共享装配（02-06 ~ 02-10）。
  *
- * 不 import `src/plugins/builtin.ts`：它会静态拉进 demo.kitchen-sink/manifest.ts，
+ * 不 import `packages/webui/src/plugins/builtin.ts`：它会静态拉进 demo.kitchen-sink/manifest.ts，
  * 而 demo 的 themes/index.ts 直接 import JSON，`node --experimental-strip-types`
  * 会报 ERR_IMPORT_ATTRIBUTE_MISSING。这里改为读 builtin.ts 源码取 17 个目录，
  * 逐个 import 除 demo.kitchen-sink 外的 16 个 manifest；demo 的贡献用源码静态解析。
  */
 // 守卫是 node 侧开发脚本，不进渲染包。这里用 bare `fs` 而不是 `node:fs`：
-// verify.ts 的“渲染层不直接用 node fs/path”会扫描整个 src/workbench/**，
+// verify.ts 的“渲染层不直接用 node fs/path”会扫描整个 packages/webui/src/workbench/**，
 // 本轮 verify.ts 不在可改范围，避免被该断言误伤。
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs'
 import type { Dirent } from 'fs'
@@ -35,7 +35,7 @@ import { PluginRegistry } from '../kernel/PluginRegistry.ts'
 import { ServiceRegistryImpl } from '../kernel/ServiceRegistryImpl.ts'
 import { ThemeRegistry } from '../theme/ThemeRegistry.ts'
 
-export const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url))
+export const REPO_ROOT = fileURLToPath(new URL('../../../../../', import.meta.url))
 export const GUARD_DIR = fileURLToPath(new URL('./', import.meta.url))
 
 /** 仓库内相对路径（正斜杠）。 */
@@ -93,13 +93,13 @@ export function stripComments(text: string): string {
 
 /** builtin.ts 里静态登记的一级插件目录（import 顺序）。 */
 export function builtinImportDirs(): string[] {
-  const source = readText(join(REPO_ROOT, 'src/plugins/builtin.ts'))
+  const source = readText(join(REPO_ROOT, 'packages/webui/src/plugins/builtin.ts'))
   return [...source.matchAll(/from '\.\/([^/]+)\/manifest\.ts'/g)].map((match) => match[1]!)
 }
 
 /** BUILTIN_PLUGINS 数组里的条目（变量名），用来核对与 import 一一对应。 */
 export function builtinArrayNames(): string[] {
-  const source = readText(join(REPO_ROOT, 'src/plugins/builtin.ts'))
+  const source = readText(join(REPO_ROOT, 'packages/webui/src/plugins/builtin.ts'))
   const declaration = source.indexOf('export const BUILTIN_PLUGINS')
   if (declaration < 0) return []
   const start = source.indexOf('= [', declaration)
@@ -111,7 +111,7 @@ export function builtinArrayNames(): string[] {
 
 /** builtin.ts import 的局部变量名 → 目录名。 */
 export function builtinImportBindings(): Map<string, string> {
-  const source = readText(join(REPO_ROOT, 'src/plugins/builtin.ts'))
+  const source = readText(join(REPO_ROOT, 'packages/webui/src/plugins/builtin.ts'))
   const map = new Map<string, string>()
   for (const match of source.matchAll(/import\s+([A-Za-z0-9_]+)\s+from\s+'\.\/([^/]+)\/manifest\.ts'/g)) {
     map.set(match[1]!, match[2]!)
@@ -119,9 +119,9 @@ export function builtinImportBindings(): Map<string, string> {
   return map
 }
 
-/** src/plugins 下含 manifest.ts 或 index.ts 的一级目录。 */
+/** packages/webui/src/plugins 下含 manifest.ts 或 index.ts 的一级目录。 */
 export function pluginDirsOnDisk(): string[] {
-  const root = join(REPO_ROOT, 'src/plugins')
+  const root = join(REPO_ROOT, 'packages/webui/src/plugins')
   const names: string[] = []
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue
@@ -136,7 +136,7 @@ export async function loadGuardManifests(): Promise<PluginManifest[]> {
   const manifests: PluginManifest[] = []
   for (const dir of builtinImportDirs()) {
     if (dir === 'demo.kitchen-sink') continue
-    const module = await import(pathToFileURL(join(REPO_ROOT, 'src/plugins', dir, 'manifest.ts')).href)
+    const module = await import(pathToFileURL(join(REPO_ROOT, 'packages/webui/src/plugins', dir, 'manifest.ts')).href)
     manifests.push((module as { default: PluginManifest }).default)
   }
   return manifests
@@ -279,7 +279,7 @@ export function parseManifestComponents(manifestAbs: string): {
 
 /** demo.kitchen-sink 的命令 / 页面 / 面板事实。 */
 export function demoFacts(): DemoFacts {
-  const dir = join(REPO_ROOT, 'src/plugins/demo.kitchen-sink')
+  const dir = join(REPO_ROOT, 'packages/webui/src/plugins/demo.kitchen-sink')
   const commandsSource = readText(join(dir, 'commands.ts'))
   const commands: Array<{ commandId: string; hasRun: boolean }> = []
   for (const match of commandsSource.matchAll(/commandId:\s*'([^']+)'/g)) {
@@ -295,20 +295,20 @@ export function demoFacts(): DemoFacts {
   }
 }
 
-/** `src/core/*` 模块 → 承担覆盖的 verify 入口（G5 / G6 共用）。 */
+/** `packages/webui/src/core/*` 模块 → 承担覆盖的 verify 入口（G5 / G6 共用）。 */
 export const CORE_COVERAGE: Record<string, string[]> = {
-  doc: ['src/core/doc/verify.ts', 'src/workbench/verify.ts'],
+  doc: ['packages/webui/src/core/doc/verify.ts', 'packages/webui/src/workbench/verify.ts'],
   schema: [
-    'src/workbench/verify-05.ts',
-    'src/workbench/verify-06.ts',
-    'src/workbench/verify-07.ts',
-    'src/workbench/verify-08.ts',
-    'src/workbench/verify-09.ts',
-    'src/workbench/verify-11.ts',
+    'packages/webui/src/workbench/verify-05.ts',
+    'packages/webui/src/workbench/verify-06.ts',
+    'packages/webui/src/workbench/verify-07.ts',
+    'packages/webui/src/workbench/verify-08.ts',
+    'packages/webui/src/workbench/verify-09.ts',
+    'packages/webui/src/workbench/verify-11.ts',
   ],
-  paths: ['src/workbench/verify-07.ts'],
-  graph: ['src/workbench/verify-11.ts'],
-  timeline: ['src/core/timeline/verify.ts'],
+  paths: ['packages/webui/src/workbench/verify-07.ts'],
+  graph: ['packages/webui/src/workbench/verify-11.ts'],
+  timeline: ['packages/webui/src/core/timeline/verify.ts'],
 }
 
 /** `window.workbench` 直连模式（G4 / G6 共用）。 */
@@ -323,7 +323,7 @@ export interface DirectHit {
 /** 扫 src 下的直连命中（剥注释；跳过守卫自身与 verify* 文件）。 */
 export function scanDirectHits(): DirectHit[] {
   const hits: DirectHit[] = []
-  const root = join(REPO_ROOT, 'src')
+  const root = join(REPO_ROOT, 'packages/webui/src')
   const files = walkFiles(root, ['.ts', '.vue'], (abs) => {
     if (abs.startsWith(GUARD_DIR)) return true
     const name = abs.replaceAll('\\', '/').split('/').pop() ?? ''

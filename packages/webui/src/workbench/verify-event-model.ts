@@ -1,6 +1,6 @@
 /**
  * 事件模型自检（EVENT 模组 #9 契约 / MOD_EVENT）：
- * `node --experimental-strip-types src/workbench/verify-event-model.ts`
+ * `node --experimental-strip-types packages/webui/src/workbench/verify-event-model.ts`
  *
  * 覆盖真实公开入口：
  * - 目录：EVENT.command = mode:event + type:string + section:event；位置 / 朝向 / 观察目标字段；

@@ -6,7 +6,7 @@
  * - 组件路径不存在 → FAIL
  * - `.vue` 里的 pageId / panelId 字面量不在注册表或声明集合 → FAIL
  *
- * 只扫 src/plugins/**\/*.vue 与 src/workbench/shell/*.vue：layout 里的 slot 引用
+ * 只扫 packages/webui/src/plugins/**\/*.vue 与 packages/webui/src/workbench/shell/*.vue：layout 里的 slot 引用
  * （如 panelId: 'clip.effects'）是布局占位，不是面板贡献，扫进来会大量误报。
  */
 import { dirname, join } from 'node:path'
@@ -46,7 +46,10 @@ function componentPath(manifestAbs: string, component: unknown): string | null {
 }
 
 function vueLiterals(): VueLiteral[] {
-  const roots = [join(REPO_ROOT, 'src', 'plugins'), join(REPO_ROOT, 'src', 'workbench', 'shell')]
+  const roots = [
+    join(REPO_ROOT, 'packages', 'webui', 'src', 'plugins'),
+    join(REPO_ROOT, 'packages', 'webui', 'src', 'workbench', 'shell'),
+  ]
   const hits: VueLiteral[] = []
   for (const root of roots) {
     for (const file of walkFiles(root, ['.vue'])) {
@@ -79,7 +82,7 @@ async function main(): Promise<void> {
   const dirs = builtinImportDirs()
   for (const manifest of manifests) {
     const dir = dirs.find((candidate) => candidate === manifest.id) ?? manifest.id
-    const manifestAbs = join(REPO_ROOT, 'src/plugins', dir, 'manifest.ts')
+    const manifestAbs = join(REPO_ROOT, 'packages', 'webui', 'src', 'plugins', dir, 'manifest.ts')
     for (const page of manifest.contributes.pages ?? []) {
       declared.set(`${manifest.id}:${page.pageId}`, {
         key: `${manifest.id}:${page.pageId}`,
@@ -118,7 +121,7 @@ async function main(): Promise<void> {
   if (selfTest === 'missing-component') {
     declared.set('demo.kitchen-sink:demo.ghost.page', {
       key: 'demo.kitchen-sink:demo.ghost.page',
-      component: join(REPO_ROOT, 'src/plugins/demo.kitchen-sink/pages/GhostPage.vue'),
+      component: join(REPO_ROOT, 'packages/webui/src/plugins/demo.kitchen-sink/pages/GhostPage.vue'),
     })
     registered.set('demo.kitchen-sink:demo.ghost.page', 'page')
   }
@@ -137,7 +140,7 @@ async function main(): Promise<void> {
 
   let literals = vueLiterals()
   if (selfTest === 'ghost-page') {
-    literals = [...literals, { value: 'demo.ghost-page', file: 'src/plugins/demo.kitchen-sink/pages/SandboxPage.vue', line: 24 }]
+    literals = [...literals, { value: 'demo.ghost-page', file: 'packages/webui/src/plugins/demo.kitchen-sink/pages/SandboxPage.vue', line: 24 }]
   }
   for (const hit of literals) {
     check(`G3 字面量已登记：${hit.value}`, values.has(hit.value), `${hit.file}:${hit.line}`)

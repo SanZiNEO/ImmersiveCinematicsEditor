@@ -2,11 +2,11 @@
  * e2e-system CLI（docs/13-e2e-system.md §5）。
  *
  * 用法：
- *   node --experimental-strip-types e2e-system/src/cli.ts list
- *   node --experimental-strip-types e2e-system/src/cli.ts dry-run --suite <id> [--scenario <id>]
- *   node --experimental-strip-types e2e-system/src/cli.ts run --suite <id> [--scenario <id>]
- *   node --experimental-strip-types e2e-system/src/cli.ts review [--fixture <本地 JSON 路径>]
- *   node --experimental-strip-types e2e-system/src/cli.ts smoke [--exe <已打包 exe>] [--hold <ms>]
+ *   node --experimental-strip-types hosts/desktop/e2e-system/src/cli.ts list
+ *   node --experimental-strip-types hosts/desktop/e2e-system/src/cli.ts dry-run --suite <id> [--scenario <id>]
+ *   node --experimental-strip-types hosts/desktop/e2e-system/src/cli.ts run --suite <id> [--scenario <id>]
+ *   node --experimental-strip-types hosts/desktop/e2e-system/src/cli.ts review [--fixture <本地 JSON 路径>]
+ *   node --experimental-strip-types hosts/desktop/e2e-system/src/cli.ts smoke [--exe <已打包 exe>] [--hold <ms>]
  *
  * 退出码：0 全 PASS；1 任一 FAIL；2 BLOCKED 且无 FAIL。review 正常关闭为 0，启动或落盘失败为 1；
  * Ctrl+C 时 Playwright 可能以自己的 SIGINT 处理退出 130（本会话 Vite 已在信号处理里同步停止）。
@@ -63,7 +63,7 @@ function parseArgs(argv: string[]): ParsedArgs {
 
 function repoRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url))
-  return path.resolve(here, '..', '..')
+  return path.resolve(here, '..', '..', '..', '..')
 }
 
 function printList(loader: ConfigLoader, registry: ReturnType<typeof createRegistry>): void {

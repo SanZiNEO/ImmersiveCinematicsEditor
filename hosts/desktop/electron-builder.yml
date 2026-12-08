@@ -9,9 +9,9 @@ publish:
   owner: SanZiNEO
   repo: ImmersiveCinematicsEditor
 files:
-  - dist/**/*
+  - packages/webui/dist/**/*
   - example/demo.json
-  - electron/**/*
+  - hosts/desktop/electron/**/*
   - package.json
 # 本机 MCP stdio 包随安装包发布（Issue #7）：入口与已安装依赖放到 resources/mcp，
 # 客户端配置用编辑器自身 Electron 二进制以 ELECTRON_RUN_AS_NODE=1 启动。
@@ -42,7 +42,7 @@ win:
   target:
     - target: nsis
       arch: [x64]
-  icon: build/icon.ico
+  icon: hosts/desktop/build/icon.ico
 nsis:
   oneClick: false
   perMachine: false

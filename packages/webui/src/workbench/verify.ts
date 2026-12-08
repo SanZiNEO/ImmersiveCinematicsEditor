@@ -1,7 +1,7 @@
 /**
  * 04 自检：插件化工作台骨架（04-01 ~ 04-11）。
  *
- * 运行：`node --experimental-strip-types src/workbench/verify.ts`
+ * 运行：`node --experimental-strip-types packages/webui/src/workbench/verify.ts`
  * 输出：每条断言一行 `ok   <描述>` / `FAIL <描述>：<实际值>`，最后 `summary ok=<n> fail=<n>`。
  * 任一失败把 `process.exitCode` 置 1。
  *
@@ -41,7 +41,7 @@ import type { LayoutFile, LayoutTree } from './api/layout.ts'
 import type { PreferencesFile } from './api/preferences.ts'
 
 const WORKBENCH_DIR = new URL('./', import.meta.url)
-const REPO_ROOT = new URL('../..', import.meta.url)
+const REPO_ROOT = new URL('../../../..', import.meta.url)
 
 let ok = 0
 let fail = 0

@@ -11,8 +11,12 @@ release/
 /forge
 /build
 
-# --- 自动化测试产物（统一落 e2e-system/artifacts） ---
+# --- 前端构建产物（唯一目录 packages/webui/dist） ---
+packages/webui/dist/
+
+# --- 自动化测试产物（统一落 hosts/desktop/e2e-system/artifacts） ---
 e2e-system/artifacts/
+hosts/desktop/e2e-system/artifacts/
 
 # --- 根目录临时日志（不得入库） ---
 /*.log

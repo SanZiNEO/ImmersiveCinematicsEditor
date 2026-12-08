@@ -21,7 +21,7 @@ export interface ReviewInput {
 
 type ExitReason = 'closed' | 'interrupted'
 
-const DEFAULT_FIXTURE = path.join('src', 'core', 'schema', 'fixtures', 'scripts', 'valid', 'seven-tracks.json')
+const DEFAULT_FIXTURE = path.join('packages', 'webui', 'src', 'core', 'schema', 'fixtures', 'scripts', 'valid', 'seven-tracks.json')
 
 export async function runReview(loader: ConfigLoader, input: ReviewInput): Promise<number> {
   const sessionDir = path.join(loader.resolved.artifactsDir, `review-${new Date().toISOString().replace(/[:.]/g, '-')}`)
