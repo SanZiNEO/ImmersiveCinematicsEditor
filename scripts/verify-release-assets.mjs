@@ -3,7 +3,8 @@
  * 发布资产一致性校验（01-03）。
  *
  * 对 `release/` 下的安装包、`.blockmap`、`latest.yml` 做五条断言：
- *   1. latest.yml 的 version == 期望版本（--version，默认 0.1.0）
+ *   1. latest.yml 的 version == 期望版本（--version，缺省读 package.json 的 version，
+ *      读取失败才回退 0.1.0）
  *   2. files[0].url 在 release/ 下逐字存在（区分空格、连字符、大小写）
  *   3. 重算 sha512（base64）与 size，与 latest.yml 一致
  *   4. files[0].url + '.blockmap' 存在
@@ -31,7 +32,17 @@ function parseArg(flag) {
   return prefixed === undefined ? undefined : prefixed.slice(flag.length + 1)
 }
 
-const expectedVersion = parseArg('--version') ?? '0.1.0'
+/** 未显式传 --version 时，以工作目录 package.json 的 version 为准；读不到才回退。 */
+function readPackageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'))
+    return typeof pkg.version === 'string' && pkg.version.trim() !== '' ? pkg.version.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const expectedVersion = parseArg('--version') ?? readPackageVersion() ?? '0.1.0'
 
 function unquote(value) {
   return value.trim().replace(/^['"]|['"]$/g, '')

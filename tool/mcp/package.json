@@ -1,6 +1,6 @@
 {
   "name": "ic-editor-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "MCP stdio client for a local Immersive Cinematics editor instance",
   "license": "MIT",
   "type": "module",

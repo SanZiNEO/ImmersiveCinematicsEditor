@@ -1,7 +1,7 @@
 {
   "name": "immersive-cinematics-editor",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "ImmersiveCinematics standalone Web editor",
   "author": "ImmersiveCinematics Team",
   "type": "module",
