@@ -32,6 +32,8 @@ export interface PoseBank {
   latest(): PoseValue | null
   /** 写入最近姿态；`null` 清除。 */
   setLatest(pose: PoseValue | null): void
+  /** 库内容变化（存槽 / 清槽 / 复制 / 最近姿态 / 打开文档清空）通知；返回取消订阅。 */
+  subscribe(listener: () => void): () => void
 }
 
 /** 校验姿态：三轴齐全且全部有限数字；返回拒绝原因，通过为 `null`。 */
@@ -60,6 +62,56 @@ function clonePose(pose: PoseValue): PoseValue {
   return cloneJson(pose as unknown as JsonValue) as unknown as PoseValue
 }
 
+/** 线上扁平数值字段；缺失 / 非有限数字返回 `null`。 */
+function flightNumber(data: Record<string, unknown>, key: string): number | null {
+  const value = data[key]
+  return isFiniteNumber(value) ? value : null
+}
+
+/**
+ * 解析线上飞控姿态（`flight.enter` / `flight.state` / 保存退出的扁平字段）。
+ *
+ * 线上是扁平 `x/y/z/yaw/pitch/roll/fov/zoom`；这里只构造编辑器内部嵌套 `position`，
+ * 并把其余字段原样交给 `validatePoseValue`。不解释 `absolute` / 基准字段。
+ */
+export function parseFlightPose(data: unknown): PoseValue | null {
+  if (!isJsonObject(data)) {
+    return null
+  }
+  const x = flightNumber(data, 'x')
+  const y = flightNumber(data, 'y')
+  const z = flightNumber(data, 'z')
+  const yaw = flightNumber(data, 'yaw')
+  const pitch = flightNumber(data, 'pitch')
+  const roll = flightNumber(data, 'roll')
+  const fov = flightNumber(data, 'fov')
+  const zoom = flightNumber(data, 'zoom')
+  if (x === null || y === null || z === null
+    || yaw === null || pitch === null || roll === null
+    || fov === null || zoom === null) {
+    return null
+  }
+  const pose: PoseValue = {
+    position: { x, y, z },
+    yaw, pitch, roll, fov, zoom,
+  }
+  return validatePoseValue(pose) === null ? pose : null
+}
+
+/**
+ * 解析飞控退出姿态：`cancelled === true` 一律拒绝（取消退出即使带完整姿态也不得存）；
+ * 否则按同一扁平姿态解析。
+ */
+export function parseFlightExitPose(data: unknown): PoseValue | null {
+  if (!isJsonObject(data)) {
+    return null
+  }
+  if (data.cancelled === true) {
+    return null
+  }
+  return parseFlightPose(data)
+}
+
 function emptySlot(index: number): PoseSlot {
   return { index, pose: null, source: null }
 }
@@ -75,6 +127,12 @@ export function poseBankFor(store: DocStore): PoseBank {
 
   const slots: PoseSlot[] = Array.from({ length: POSE_SLOT_COUNT }, (_, index) => emptySlot(index))
   let latest: PoseValue | null = null
+  const listeners = new Set<() => void>()
+  const notify = (): void => {
+    for (const listener of [...listeners]) {
+      listener()
+    }
+  }
 
   const bank: PoseBank = {
     slots: () => slots,
@@ -89,12 +147,14 @@ export function poseBankFor(store: DocStore): PoseBank {
         return
       }
       slots[index] = { index, pose: clonePose(pose), source }
+      notify()
     },
     clear(index) {
       if (index < 0 || index >= POSE_SLOT_COUNT) {
         return
       }
       slots[index] = emptySlot(index)
+      notify()
     },
     copy(from, to) {
       if (from < 0 || from >= POSE_SLOT_COUNT || to < 0 || to >= POSE_SLOT_COUNT) {
@@ -104,10 +164,18 @@ export function poseBankFor(store: DocStore): PoseBank {
       slots[to] = source.pose === null
         ? emptySlot(to)
         : { index: to, pose: clonePose(source.pose), source: source.source }
+      notify()
     },
     latest: () => latest,
     setLatest(pose) {
       latest = pose === null ? null : clonePose(pose)
+      notify()
+    },
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
     },
   }
 
@@ -120,10 +188,31 @@ export function poseBankFor(store: DocStore): PoseBank {
       slots[index] = emptySlot(index)
     }
     latest = null
+    notify()
   })
 
   banks.set(store, bank)
   return bank
+}
+
+/**
+ * 飞控保存退出：先更新最近姿态，再写入 0..8 首个空槽（来源 `flight`）。
+ *
+ * 满槽时不覆盖任何槽，只保留最近姿态；返回写入的槽号，满槽返回 `null`。
+ */
+export function recordFlightExit(bank: PoseBank, pose: PoseValue): number | null {
+  if (validatePoseValue(pose) !== null) {
+    return null
+  }
+  bank.setLatest(pose)
+  for (let index = 0; index < POSE_SLOT_COUNT; index += 1) {
+    const slot = bank.slot(index)
+    if (slot !== null && slot.pose === null) {
+      bank.set(index, pose, 'flight')
+      return index
+    }
+  }
+  return null
 }
 
 /** 供诊断 / 面板读取旧值用的窄类型守卫（避免在 bank 层依赖 JsonValue 细节）。 */

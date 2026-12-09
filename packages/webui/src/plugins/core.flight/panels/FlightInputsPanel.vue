@@ -44,7 +44,25 @@ onBeforeUnmount(() => {
 // ── 槽库视图 ───────────────────────────────────────────────
 
 const bank = computed(() => (flightService === undefined ? null : flightService.bank()))
-const slots = computed<readonly PoseSlot[]>(() => bank.value?.slots() ?? [])
+/** 槽库变更计数：供电面板在 10Hz 最近姿态 / 存槽后重取派生视图。 */
+const bankTick = ref(0)
+const stopBankSubscription = bank.value?.subscribe(() => {
+  bankTick.value += 1
+}) ?? null
+
+onBeforeUnmount(() => {
+  stopBankSubscription?.()
+})
+
+const slots = computed<readonly PoseSlot[]>(() => {
+  void bankTick.value
+  const target = bank.value
+  return target === null ? [] : [...target.slots()]
+})
+const latest = computed<PoseValue | null>(() => {
+  void bankTick.value
+  return bank.value?.latest() ?? null
+})
 const selectedIndex = ref(0)
 const copiedFrom = ref<number | null>(null)
 const reasons = ref<string[]>([])
@@ -104,10 +122,14 @@ function syncDraft(pose: PoseValue | null): void {
   }
 }
 
-watch(selectedSlot, (slot) => {
-  syncDraft(slot?.pose ?? null)
-  reasons.value = []
-}, { immediate: true })
+watch(
+  [selectedIndex, () => selectedSlot.value?.pose ?? null],
+  ([, pose]) => {
+    syncDraft(pose)
+    reasons.value = []
+  },
+  { immediate: true },
+)
 
 function draftToPose(): PoseValue | null {
   const values = (Object.values(draft.value) as string[]).map((text) => Number.parseFloat(text))
@@ -130,12 +152,16 @@ function selectSlot(index: number): void {
 
 function captureLatest(): void {
   const target = bank.value
-  const latest = target?.latest() ?? null
-  if (target === null || latest === null) {
+  if (target === null) {
     reasons.value = [ctx.i18n.t('flight.reason.serviceMissing')]
     return
   }
-  target.set(selectedIndex.value, latest, 'flight')
+  const pose = latest.value
+  if (pose === null) {
+    reasons.value = [ctx.i18n.t('flight.reason.noLatest')]
+    return
+  }
+  target.set(selectedIndex.value, pose, 'flight')
   reasons.value = []
 }
 

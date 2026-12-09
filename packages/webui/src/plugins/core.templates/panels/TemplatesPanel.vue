@@ -239,7 +239,20 @@ function paramError(paramKey: string): string | null {
 // ── 九槽接线 ─────────────────────────────────────────────────────────────────
 
 const bank = computed(() => (flightService === undefined ? null : flightService.bank()))
-const slots = computed<readonly PoseSlot[]>(() => bank.value?.slots() ?? [])
+/** 槽库变更计数：飞控 10Hz 最近姿态 / 存槽后重取可用的槽位。 */
+const bankTick = ref(0)
+const stopBankSubscription = bank.value?.subscribe(() => {
+  bankTick.value += 1
+}) ?? null
+onBeforeUnmount(() => {
+  stopBankSubscription?.()
+})
+
+const slots = computed<readonly PoseSlot[]>(() => {
+  void bankTick.value
+  const target = bank.value
+  return target === null ? [] : [...target.slots()]
+})
 const filledSlots = computed<PoseValue[]>(
   () => slots.value.filter((slot) => slot.pose !== null).map((slot) => slot.pose as PoseValue),
 )

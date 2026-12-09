@@ -9,7 +9,14 @@ import type { DocStore } from '../../core/doc/store.ts'
 import type { CatalogIndex } from '../../core/schema/index.ts'
 import type { ScriptDoc } from '../../core/doc/types.ts'
 
-import { poseBankFor, validatePoseValue, type PoseBank } from './bank.ts'
+import {
+  parseFlightExitPose,
+  parseFlightPose,
+  poseBankFor,
+  recordFlightExit,
+  validatePoseValue,
+  type PoseBank,
+} from './bank.ts'
 import { planApply } from './apply.ts'
 import { poseFromClip } from './extract.ts'
 import type {
@@ -37,7 +44,15 @@ export {
   type PoseExtraction,
 } from './types.ts'
 
-export { poseBankFor, validatePoseValue, planApply, poseFromClip }
+export {
+  poseBankFor,
+  validatePoseValue,
+  parseFlightPose,
+  parseFlightExitPose,
+  recordFlightExit,
+  planApply,
+  poseFromClip,
+}
 export type { PoseBank }
 
 /** 跨插件消费的姿态库服务。 */

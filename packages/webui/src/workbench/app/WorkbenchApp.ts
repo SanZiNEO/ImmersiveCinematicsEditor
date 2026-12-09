@@ -96,6 +96,12 @@ import { WorkspaceScriptSource } from './WorkspaceScriptSource.ts'
 import { GraphLayoutStore } from '../../core/graph/layoutStore.ts'
 import { ShellActions } from '../shell/actions.ts'
 import { WEBUI_MESSAGE } from '../host/webui/protocol.ts'
+import {
+  parseFlightExitPose,
+  parseFlightPose,
+  poseBankFor,
+  recordFlightExit,
+} from '../../features/flight/public.ts'
 import { PageRouterImpl } from '../shell/pageRouter.ts'
 import { focusElement } from '../shell/focusRegions.ts'
 import { hasInAppConfirmHost, requestInAppConfirm } from '../shell/confirmBus.ts'
@@ -173,6 +179,8 @@ export class WorkbenchApp {
   readonly selection: SelectionServiceImpl
   /** 选择驱动右栏标签的释放函数（`dispose` 时调用）。 */
   private stopSelectionPanelSync: (() => void) | null = null
+  /** 连接层监听（连接状态 / 握手 / 飞控推送）的释放函数。 */
+  private readonly stopConnectionListeners: Array<() => void> = []
   readonly graph: ScriptGraphService
   readonly graphLayout: GraphLayoutStore
   readonly mutations: ScriptMutationService
@@ -657,6 +665,9 @@ export class WorkbenchApp {
     await this.saveLayout()
     this.stopSelectionPanelSync?.()
     this.stopSelectionPanelSync = null
+    for (const stop of this.stopConnectionListeners.splice(0)) {
+      stop()
+    }
     this.plugins.dispose()
     this.documents.dispose()
     this.selection.dispose()
@@ -771,7 +782,7 @@ export class WorkbenchApp {
       return
     }
     let wasConnected = client.connected()
-    client.subscribe((connected) => {
+    this.stopConnectionListeners.push(client.subscribe((connected) => {
       if (connected === wasConnected) return
       wasConnected = connected
       this.documents.setConnected(connected)
@@ -780,11 +791,11 @@ export class WorkbenchApp {
         void this.graph.refresh().catch(() => undefined)
       }
       this.status.notify(connected ? '已连接游戏 WebUI' : '与游戏 WebUI 断开', connected ? 'info' : 'warning')
-    })
-    client.on(WEBUI_MESSAGE.helloAck, () => {
+    }))
+    this.stopConnectionListeners.push(client.on(WEBUI_MESSAGE.helloAck, () => {
       void this.replayActiveDocument()
-    })
-    client.on(WEBUI_MESSAGE.scriptGraphInvalidated, (data) => {
+    }))
+    this.stopConnectionListeners.push(client.on(WEBUI_MESSAGE.scriptGraphInvalidated, (data) => {
       if (typeof data !== 'object' || data === null) {
         this.graph.invalidate('manual')
         return
@@ -797,7 +808,40 @@ export class WorkbenchApp {
         ? kind
         : 'manual'
       this.graph.invalidate(mapped, paths)
-    })
+    }))
+    // 飞控进入 / 10Hz 状态只更新最近姿态；保存退出先解析，取消退出（cancelled）不写。
+    this.stopConnectionListeners.push(client.on(WEBUI_MESSAGE.flightEnter, (data) => {
+      this.captureFlightPose(data)
+    }))
+    this.stopConnectionListeners.push(client.on(WEBUI_MESSAGE.flightState, (data) => {
+      this.captureFlightPose(data)
+    }))
+    this.stopConnectionListeners.push(client.on(WEBUI_MESSAGE.flightExit, (data) => {
+      this.captureFlightExit(data)
+    }))
+  }
+
+  /** 线上扁平姿态 → 最近姿态；非法数据静默忽略（不伪造姿态）。 */
+  private captureFlightPose(data: unknown): void {
+    const pose = parseFlightPose(data)
+    if (pose === null) {
+      return
+    }
+    poseBankFor(this.documents.store).setLatest(pose)
+  }
+
+  /** 保存退出：最近姿态 + 首个空槽；九槽已满时只更新最近姿态并提示。 */
+  private captureFlightExit(data: unknown): void {
+    const pose = parseFlightExitPose(data)
+    if (pose === null) {
+      return
+    }
+    const index = recordFlightExit(poseBankFor(this.documents.store), pose)
+    if (index === null) {
+      this.status.notify(this.i18n.t('flight.notify.slotsFull'), 'info')
+      return
+    }
+    this.status.notify(this.i18n.t('flight.notify.exitSaved', { index: index + 1 }), 'info')
   }
 
   /**

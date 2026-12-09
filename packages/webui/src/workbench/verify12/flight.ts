@@ -12,9 +12,12 @@ import { serializeDoc } from '../../core/doc/serialize.ts'
 import { DocStore } from '../../core/doc/store.ts'
 import type { JsonObject, JsonValue, ScriptDoc } from '../../core/doc/types.ts'
 import {
+  parseFlightExitPose,
+  parseFlightPose,
   planApply,
   poseBankFor,
   poseFromClip,
+  recordFlightExit,
   type ClipFieldApplyTarget,
   type PoseValue,
 } from '../../features/flight/public.ts'
@@ -32,6 +35,16 @@ function samplePose(
   yaw = 45, pitch = 10, roll = 0, fov = 70, zoom = 1.2,
 ): PoseValue {
   return { position: { x, y, z }, yaw, pitch, roll, fov, zoom }
+}
+
+/** 线上扁平姿态推送（与 `flight.enter` / `flight.state` / 保存退出同形）。 */
+function flatPose(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    x: 1, y: 2, z: 3,
+    yaw: 4, pitch: 5, roll: 6, fov: 70, zoom: 1,
+    absolute: true,
+    ...overrides,
+  }
 }
 
 /** 相机片段基础对象：绝对世界、手动朝向、注视关闭。 */
@@ -187,6 +200,149 @@ export function runFlightPoseBank(check: CheckFn, ctx: VerifyContext): void {
     check('退出：槽内姿态与最近姿态一致',
       slot !== null && slot.pose !== null &&
       approx(slot.pose.position.x, 7) && approx(slot.pose.position.z, 9), slot?.pose)
+  }
+
+  // ── G3a 线上扁平姿态解析：有效 / 非法 ─────────────────────────────────────
+  {
+    const parsed = parseFlightPose(flatPose())
+    check('解析：进入 / 状态有效姿态', parsed !== null, parsed)
+    check('解析：扁平三分量构造嵌套 position',
+      parsed !== null && parsed.position.x === 1 && parsed.position.y === 2 && parsed.position.z === 3, parsed)
+    check('解析：角度 / 光学字段原样保留',
+      parsed !== null && parsed.yaw === 4 && parsed.pitch === 5 && parsed.roll === 6
+      && parsed.fov === 70 && parsed.zoom === 1, parsed)
+    check('解析：缺字段拒绝', parseFlightPose({ ...flatPose(), yaw: undefined }) === null)
+    check('解析：非有限数字拒绝',
+      parseFlightPose({ ...flatPose(), z: Number.POSITIVE_INFINITY }) === null)
+    check('解析：字符串数字拒绝', parseFlightPose({ ...flatPose(), fov: '70' }) === null)
+    check('解析：非对象拒绝', parseFlightPose(null) === null && parseFlightPose('pose') === null)
+  }
+
+  // ── G3b 退出解析：取消退出集中拒绝；保存退出与进入同形 ────────────────────
+  {
+    const saved = parseFlightExitPose({
+      ...flatPose({ x: 9 }), cancelled: false, baseX: 1, baseY: 2, baseZ: 3,
+    })
+    check('退出解析：保存退出有效', saved !== null && saved.position.x === 9, saved)
+    const cancelled = parseFlightExitPose({ ...flatPose({ x: 9 }), cancelled: true })
+    check('退出解析：取消退出即使带有效坐标也拒绝', cancelled === null, cancelled)
+    check('退出解析：保存退出的非法姿态拒绝',
+      parseFlightExitPose({ ...flatPose(), cancelled: false, pitch: null }) === null)
+  }
+
+  // ── G3c 保存退出写首个空槽；满槽不覆盖且最近姿态照常更新 ──────────────────
+  {
+    const store = ctx.createStore()
+    store.open(ctx.emptyDoc(), null)
+    const bank = poseBankFor(store)
+    bank.set(0, samplePose(1, 1, 1), 'manual')
+
+    const pose = parseFlightExitPose({
+      ...flatPose({ x: 77, y: 88, z: 99 }), cancelled: false, baseX: 0, baseY: 0, baseZ: 0,
+    })
+    check('退出记录：保存退出解析成功', pose !== null, pose)
+    const index = pose === null ? null : recordFlightExit(bank, pose)
+    check('退出记录：写入 0..8 首个空槽（跳过已占用槽）', index === 1, index)
+    const written = index === null ? null : bank.slot(index)
+    check('退出记录：槽来源为 flight 且姿态一致',
+      written !== null && written.pose !== null && written.source === 'flight'
+      && written.pose.position.x === 77, written)
+    const latest = bank.latest()
+    check('退出记录：最近姿态同步更新',
+      latest !== null && latest.position.x === 77, latest)
+  }
+
+  {
+    const store = ctx.createStore()
+    store.open(ctx.emptyDoc(), null)
+    const bank = poseBankFor(store)
+    for (let index = 0; index < 9; index += 1) {
+      bank.set(index, samplePose(index, index + 1, index + 2), 'manual')
+    }
+    const before = JSON.stringify(bank.slots())
+    const index = recordFlightExit(bank, samplePose(500, 600, 700))
+    check('满槽：不写入并返回 null', index === null, index)
+    check('满槽：不覆盖任何槽', JSON.stringify(bank.slots()) === before, bank.slots())
+    const latest = bank.latest()
+    check('满槽：最近姿态仍更新',
+      latest !== null && approx(latest.position.x, 500) && approx(latest.position.z, 700), latest)
+  }
+
+  // ── G3d 取消退出不写：用与 Workbench 相同的解析入口，伪造有效坐标也不存 ────
+  {
+    const store = ctx.createStore()
+    store.open(ctx.emptyDoc(), null)
+    const bank = poseBankFor(store)
+    bank.set(2, samplePose(5, 6, 7), 'manual')
+    const beforeSlots = JSON.stringify(bank.slots())
+    const beforeLatest = bank.latest()
+
+    const forged = parseFlightExitPose({
+      ...flatPose({ x: 111, y: 222, z: 333 }), cancelled: true,
+    })
+    check('取消退出：解析入口拒绝伪造姿态', forged === null, forged)
+    if (forged !== null) {
+      recordFlightExit(bank, forged)
+    }
+    check('取消退出：不写槽 / 不改最近姿态',
+      JSON.stringify(bank.slots()) === beforeSlots && bank.latest() === beforeLatest,
+      { slots: bank.slots(), latest: bank.latest() })
+  }
+
+  // ── G3e 订阅：所有修改与打开文档清空都通知；取消订阅后停止 ────────────────
+  {
+    const store = ctx.createStore()
+    store.open(ctx.emptyDoc(), null)
+    const bank = poseBankFor(store)
+    let count = 0
+    const off = bank.subscribe(() => {
+      count += 1
+    })
+
+    bank.set(0, samplePose(1, 2, 3), 'manual')
+    bank.clear(0)
+    bank.set(0, samplePose(1, 2, 3), 'manual')
+    bank.copy(0, 1)
+    bank.setLatest(samplePose(4, 5, 6))
+
+    const beforeInvalid = count
+    bank.set(0, {
+      position: { x: Number.NaN, y: 0, z: 0 },
+      yaw: 0, pitch: 0, roll: 0, fov: 0, zoom: 0,
+    }, 'manual')
+    check('订阅：非法存槽不通知', count === beforeInvalid, count)
+
+    store.open(ctx.emptyDoc(), null)
+    check('订阅：存 / 清 / 复制 / 最近姿态 / 打开文档均通知', count === 6, count)
+
+    off()
+    bank.set(0, samplePose(9, 9, 9), 'manual')
+    check('订阅：取消后不再通知', count === 6, count)
+  }
+
+  // ── G3f 保存退出仍是纯会话操作：不改脏 / 不触发 commit / external ──────────
+  {
+    const store = ctx.createStore()
+    store.open(ctx.emptyDoc(), null)
+    const bank = poseBankFor(store)
+    const events: string[] = []
+    const off = store.subscribe((event) => {
+      events.push(event)
+    })
+    const transportBefore = JSON.stringify(store.transport)
+    const sessionBefore = JSON.stringify(store.session)
+    const rootBefore = JSON.stringify(store.doc?.root)
+    const dirtyBefore = store.dirty
+
+    recordFlightExit(bank, samplePose(12, 23, 34))
+
+    check('退出记录：不置脏', store.dirty === dirtyBefore, store.dirty)
+    check('退出记录：不产生 commit / external 事件',
+      events.filter((event) => event === 'commit' || event === 'external').length === 0, events)
+    check('退出记录：不改 transport 状态', JSON.stringify(store.transport) === transportBefore)
+    check('退出记录：不改 session 选择 / 播放头', JSON.stringify(store.session) === sessionBefore)
+    check('退出记录：不改文档根', JSON.stringify(store.doc?.root) === rootBefore)
+    off()
   }
 
   // ── G4 手动编辑不进事务；应用一次事务、一次撤销全回退 ─────────────────────

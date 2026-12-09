@@ -50,6 +50,9 @@ export const WEBUI_MESSAGE = {
   editorStop: 'editor.stop',
   editorAck: 'editor.ack',
   editorPreviewConfig: 'editor.previewConfig',
+  flightEnter: 'flight.enter',
+  flightState: 'flight.state',
+  flightExit: 'flight.exit',
   playbackState: 'playback.state',
   previewStats: 'preview.stats',
   error: 'error',
@@ -232,6 +235,43 @@ export interface PlaybackStatePayload {
   epoch?: number | null
   state?: EditorPlaybackStateName
 }
+
+/**
+ * 飞控线上姿态字段（`flight.enter` / `flight.state` / 保存退出的公共部分）。
+ *
+ * 线上是扁平数值；`absolute` 只说明玩家姿态的参考系，编辑器槽位不存该标记。
+ */
+export interface FlightPoseFields {
+  x: number
+  y: number
+  z: number
+  yaw: number
+  pitch: number
+  roll: number
+  fov: number
+  zoom: number
+  absolute: boolean
+}
+
+/** `flight.enter` / `flight.state` 推送（10Hz 状态与进入共用形状）。 */
+export type FlightEnterPayload = FlightPoseFields
+export type FlightStatePayload = FlightPoseFields
+
+/** 取消退出：只带 `cancelled: true`，不得写槽。 */
+export interface FlightExitCancelledPayload {
+  cancelled: true
+}
+
+/** 保存退出：完整姿态 + 玩家基准点。 */
+export interface FlightExitSavedPayload extends FlightPoseFields {
+  cancelled: false
+  baseX: number
+  baseY: number
+  baseZ: number
+}
+
+/** `flight.exit` 的可辨识联合：取消 / 保存退出。 */
+export type FlightExitPayload = FlightExitCancelledPayload | FlightExitSavedPayload
 
 export interface ErrorPayload {
   error?: string

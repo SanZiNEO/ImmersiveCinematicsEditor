@@ -758,7 +758,11 @@ public final class WebViewEditorScreen extends ApricityScreen {
         }
     }
 
-    /** F7 / WebUI 飞控按钮：进入或退出，返回操作后的真实激活态。 */
+    /**
+     * F7 / 顶栏飞控按钮：进入飞控；再次触发（F7 或顶栏活动按钮）时以保存姿态退出，
+     * 即 {@code exit(id, true)}，由主模组 EditorPush 下发 {@code flight.exit}。
+     * 返回操作后的真实激活态。
+     */
     private boolean toggleFlight() {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || !minecraft.isSameThread()) {
@@ -775,7 +779,7 @@ public final class WebViewEditorScreen extends ApricityScreen {
         String id = endpointId;
         try {
             if (flight.isActive()) {
-                flight.exit(id, false);
+                flight.exit(id, true);
             } else {
                 flight.enter(id, null, null, null, null, null, null, null, null, true);
             }
@@ -787,6 +791,10 @@ public final class WebViewEditorScreen extends ApricityScreen {
         }
     }
 
+    /**
+     * Esc 取消飞控：保持 {@code exit(endpointId, false)}，WebUI 只收到 {@code cancelled:true}，
+     * 不保存姿态也不产生基准点；与 F7 / 顶栏的保存退出相互独立。
+     */
     private void exitFlight() {
         if (endpointId.isEmpty()) {
             return;

@@ -47,6 +47,10 @@ const zhCn: Record<string, string> = {
 
   'flight.reason.noClip': '没有选中的相机片段。',
   'flight.reason.serviceMissing': '姿态槽服务未注册。',
+  'flight.reason.noLatest': '暂无飞控最近姿态：请先进入飞控移动或保存退出。',
+
+  'flight.notify.exitSaved': '飞控退出姿态已保存到槽 #{index}',
+  'flight.notify.slotsFull': '飞控退出姿态已更新最近姿态：九槽已满，未覆盖任何槽',
 }
 
 const enUs: Record<string, string> = {
@@ -90,6 +94,10 @@ const enUs: Record<string, string> = {
 
   'flight.reason.noClip': 'No selected camera clip.',
   'flight.reason.serviceMissing': 'Pose slot service is not registered.',
+  'flight.reason.noLatest': 'No recent flight pose yet: enter flight mode and move or save-exit first.',
+
+  'flight.notify.exitSaved': 'Flight exit pose saved to slot #{index}',
+  'flight.notify.slotsFull': 'Flight exit pose updated the latest pose only: all nine slots are full',
 }
 
 /** 本插件文案表（按语言合并进工作区 i18n）。 */

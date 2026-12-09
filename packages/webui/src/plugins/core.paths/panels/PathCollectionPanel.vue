@@ -358,8 +358,24 @@ const shapeDisabledReason = computed<string>(() => {
   return ''
 })
 
+/** 九槽服务当前库（同一 store 实例；文档未打开为 `null`）。 */
+const flightBank = computed(() => flightSlotService?.bank() ?? null)
+/** 槽库变更计数：存槽 / 最近姿态推送后重取可用的槽位。 */
+const bankTick = ref(0)
+const stopBankSubscription = flightBank.value?.subscribe(() => {
+  bankTick.value += 1
+}) ?? null
+
+onUnmounted(() => {
+  stopBankSubscription?.()
+})
+
 /** 九槽槽位（共享服务 + 共享选择器；不本地造槽）。 */
-const slotSlots = computed<readonly PoseSlot[]>(() => flightSlotService?.bank()?.slots() ?? [])
+const slotSlots = computed<readonly PoseSlot[]>(() => {
+  void bankTick.value
+  const bank = flightBank.value
+  return bank === null ? [] : [...bank.slots()]
+})
 const slotPickerOpen = ref(false)
 
 /** 九槽取点禁用原因（服务缺失 / 库空 / 无填充槽各给一句）；空串 = 可用。 */
@@ -367,11 +383,10 @@ const slotDisabledReason = computed<string>(() => {
   if (flightSlotService === undefined) {
     return '九槽服务未注册：请先启用飞控插件；请改用数值输入'
   }
-  const bank = flightSlotService.bank()
-  if (bank === null) {
+  if (flightBank.value === null) {
     return '文档未打开，九槽不可用；请改用数值输入'
   }
-  if (bank.slots().every((slot) => slot.pose === null)) {
+  if (slotSlots.value.every((slot) => slot.pose === null)) {
     return '九槽为空，请先在飞控面板存槽；请改用数值输入'
   }
   return ''
