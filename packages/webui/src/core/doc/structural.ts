@@ -470,10 +470,12 @@ export function validateStructure(doc: ScriptDoc, ctx: StructuralContext): DocIs
   } else if (meta.name.length > META_NAME_MAX) {
     add('block', 'L04', `meta.name 最长 ${META_NAME_MAX} 字符，实际: ${meta.name.length}`, 'meta.name')
   }
-  if (typeof meta.author !== 'string') {
-    add('block', 'L04', 'meta.author 缺失或不是字符串', 'meta.author')
-  } else if (meta.author.length > META_AUTHOR_MAX) {
-    add('block', 'L04', `meta.author 最长 ${META_AUTHOR_MAX} 字符，实际: ${meta.author.length}`, 'meta.author')
+  if (meta.author !== undefined) {
+    if (typeof meta.author !== 'string') {
+      add('block', 'L04', 'meta.author 不是字符串', 'meta.author')
+    } else if (meta.author.length > META_AUTHOR_MAX) {
+      add('block', 'L04', `meta.author 最长 ${META_AUTHOR_MAX} 字符，实际: ${meta.author.length}`, 'meta.author')
+    }
   }
 
   // ── L03 / L04：meta 语义（parser 宽松 / 严格混合，validator 报错） ────────

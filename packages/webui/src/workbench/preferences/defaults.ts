@@ -68,6 +68,7 @@ export const DEFAULT_PREFERENCES: PreferencesFile = {
   settings: {
     showStatusBar: true,
     confirmOnClose: true,
+    mcpAutoStart: false,
   },
   plugins: {},
 }
@@ -379,6 +380,7 @@ function normalizeSettings(value: unknown, issues: string[]): PreferencesSetting
   const settings: PreferencesSettingsState = {
     showStatusBar: DEFAULT_PREFERENCES.settings.showStatusBar,
     confirmOnClose: DEFAULT_PREFERENCES.settings.confirmOnClose,
+    mcpAutoStart: DEFAULT_PREFERENCES.settings.mcpAutoStart,
   }
   if (record.showStatusBar !== undefined) {
     if (typeof record.showStatusBar === 'boolean') {
@@ -392,6 +394,13 @@ function normalizeSettings(value: unknown, issues: string[]): PreferencesSetting
       settings.confirmOnClose = record.confirmOnClose
     } else {
       issues.push('settings.confirmOnClose 类型错误，已回默认')
+    }
+  }
+  if (record.mcpAutoStart !== undefined) {
+    if (typeof record.mcpAutoStart === 'boolean') {
+      settings.mcpAutoStart = record.mcpAutoStart
+    } else {
+      issues.push('settings.mcpAutoStart 类型错误，已回默认')
     }
   }
   if (record.lastSectionId !== undefined) {

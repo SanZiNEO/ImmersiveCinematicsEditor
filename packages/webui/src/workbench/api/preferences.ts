@@ -36,6 +36,8 @@ export interface PreferencesSettingsState {
   lastSectionId?: string
   showStatusBar?: boolean
   confirmOnClose?: boolean
+  /** 启动编辑器时自动启动本机 MCP 服务；缺省 / false 表示不自动启动。 */
+  mcpAutoStart?: boolean
   /** 最近一次完整完成的引导版本；缺省 / 0 表示从未完成。 */
   onboardingVersion?: number
   /** 用户跳过或直接关闭过自动引导；true 时不再自动打开，命令仍可重开。 */

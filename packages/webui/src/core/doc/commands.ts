@@ -69,6 +69,7 @@ export class CommandError extends Error {
 /** 一个编辑命令。 */
 export type DocCommand =
   | { kind: 'meta.set'; key: string; value: JsonValue }
+  | { kind: 'meta.unset'; key: string }
   | { kind: 'timeline.setLoop'; loopStart?: number | null; loopEnd?: number | null }
   | { kind: 'timeline.addTrack'; type: string }
   | { kind: 'timeline.removeTrack'; trackId: string }
@@ -931,6 +932,13 @@ export function applyCommand(ctx: ApplyContext, command: DocCommand): ApplyResul
         }
       }
       ctx.doc.meta[command.key] = cloneJson(command.value)
+      return { warnings }
+    }
+    case 'meta.unset': {
+      if (!ctx.metaKeys.includes(command.key)) {
+        throw new CommandError(`meta 未知字段: ${command.key}（可用: ${ctx.metaKeys.join(' / ')}）`)
+      }
+      delete ctx.doc.meta[command.key]
       return { warnings }
     }
     case 'timeline.setLoop': {

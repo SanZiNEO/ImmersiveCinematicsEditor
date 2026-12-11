@@ -20,17 +20,19 @@ import type { CatalogIndex } from '../../../core/schema/index.ts'
 import type { ClipRegistrationCatalog, FieldEntry } from '../../../core/schema/types.ts'
 import type { SchemaCatalogSession } from '../schemaSession.ts'
 import { builtinSchemaCatalog } from './builtinSchema.ts'
-import type { ClipHandle } from '../../../core/doc/identity.ts'
+import { pathEndpointsAtTime, pathIntervalsContaining, type ClipHandle } from '../../../core/doc/identity.ts'
 import type { DocCommand } from '../../../core/doc/commands.ts'
 import type { DocIssue, JsonObject, JsonValue, ObjectKeyframe } from '../../../core/doc/types.ts'
 import { isJsonObject } from '../../../core/doc/json.ts'
 import { findKeyframeIndex } from '../../../core/doc/object.ts'
 import { isValidObjectPath } from '../../../core/doc/path.ts'
 import { checkValue } from '../../../core/doc/value.ts'
+import { QueryToolError, runQueryTool, type QueryToolDeps } from './QueryTools.ts'
+import { DocumentToolError, documentToolMethods, resolveClipTarget, runDocumentTool } from './DocumentTools.ts'
 
 export type AutomationHostKind = 'electron' | 'aui'
 
-export interface AutomationHandlerDeps {
+export interface AutomationHandlerDeps extends QueryToolDeps {
   /** 宿主类型；由入口显式注入（HostPort.kind 只有 electron/browser，不能代替）。 */
   host: AutomationHostKind
   /** 工作台唯一的文档服务 / 命令面实例。 */
@@ -101,6 +103,10 @@ export const AUTOMATION_METHODS = [
   'script_save',
   'registry_query',
   'nearby_entities',
+  'field_schema',
+  'registry_search',
+  'player_state',
+  ...documentToolMethods,
 ] as const
 
 /** registry 查询类别（与模组 `RegistryService` 的 kind 同名）。 */
@@ -1264,6 +1270,7 @@ interface OperationResult {
   }
   removedKeyframes?: number
   preservedKeyframes?: number
+  keyframeCount?: number
 }
 
 function readFieldPath(raw: unknown, index: number): string[] {
@@ -1574,16 +1581,19 @@ function buildCommands(
       fail('invalid_operation', `operations[${index}] 必须是对象`, { index })
     }
     const kind = raw.kind
-    if (kind !== 'setValue' && kind !== 'unsetValue' && kind !== 'upsertKeyframe') {
+    if (kind !== 'setValue' && kind !== 'unsetValue' && kind !== 'upsertKeyframe'
+      && kind !== 'replaceKeyframes' && kind !== 'removeKeyframe') {
       fail('operation_unsupported', `operations[${index}].kind 不支持: ${String(kind)}`, { index, kind })
     }
-    const allowed = kind === 'setValue'
-      ? ['kind', 'fieldPath', 'value']
-      : kind === 'upsertKeyframe'
-        ? ['kind', 'fieldPath', 'value', 'atSeconds']
-        : ['kind', 'fieldPath']
+    const allowed: readonly string[] = {
+      setValue: ['value'],
+      unsetValue: [],
+      upsertKeyframe: ['value', 'atSeconds'],
+      replaceKeyframes: ['frames'],
+      removeKeyframe: ['atSeconds'],
+    }[kind]
     for (const key of Object.keys(raw)) {
-      if (!allowed.includes(key)) {
+      if (key !== 'kind' && key !== 'fieldPath' && !allowed.includes(key)) {
         fail('invalid_operation', `operations[${index}] 含不允许的键: ${key}`, { index, key })
       }
     }
@@ -1715,7 +1725,6 @@ function buildCommands(
       continue
     }
 
-    // upsertKeyframe
     if (!writable.upsertKeyframe) {
       fail('field_unsupported', `字段 ${field.pathText} 不支持关键帧写入`, {
         index,
@@ -1723,6 +1732,61 @@ function buildCommands(
         type: field.def.type,
         mode: field.def.mode ?? null,
       })
+    }
+    if (kind === 'replaceKeyframes' || kind === 'removeKeyframe') {
+      const values = valuesFor(field)
+      assertFieldAvailable(deps, handle, field, values, index)
+      const before = state.keyframes
+      let next: ObjectKeyframe[]
+      if (kind === 'replaceKeyframes') {
+        if (!Array.isArray(raw.frames)) fail('invalid_operation', 'frames 必须是数组', { index })
+        next = raw.frames.map((frame: unknown, frameIndex: number) => {
+          if (!isRecord(frame) || Object.keys(frame).length !== 2 || !isFiniteNumber(frame.time)
+            || frame.time < 0 || !isJsonValue(frame.value)) {
+            fail('invalid_operation', '关键帧必须包含非负 time 和 JSON value', { index, frameIndex })
+          }
+          if (clipDuration !== undefined && clipDuration > 0 && frame.time > clipDuration) {
+            fail('time_out_of_range', '关键帧超出片段时长', { index, frameIndex, duration: clipDuration })
+          }
+          assertOperationValue(field, frame.value, index)
+          return { time: frame.time, value: frame.value }
+        }).sort((left, right) => left.time - right.time)
+        for (let frameIndex = 1; frameIndex < next.length; frameIndex += 1) {
+          if (findKeyframeIndex([next[frameIndex - 1]], next[frameIndex].time) >= 0) {
+            fail('invalid_operation', '关键帧时间重复', { index, time: next[frameIndex].time })
+          }
+        }
+      } else {
+        const time = raw.atSeconds
+        if (!isFiniteNumber(time) || time < 0) fail('invalid_operation', 'atSeconds 必须为非负有限数', { index })
+        const found = findKeyframeIndex(before, time)
+        if (found < 0) fail('keyframe_not_found', '该时间没有关键帧', { index, time })
+        next = before.filter((_frame, frameIndex) => frameIndex !== found)
+      }
+      const doc = deps.documents.store.doc
+      if (field.target === 'object' && doc !== null && handle.id !== undefined) {
+        for (const frame of before) {
+          if (findKeyframeIndex(next, frame.time) >= 0) continue
+          const paths = pathEndpointsAtTime(doc, handle.id, frame.time)
+          if (paths.length > 0) fail('edit_rejected', '删除关键帧会断开路径端点', { index, paths })
+        }
+        for (const frame of next) {
+          if (findKeyframeIndex(before, frame.time) >= 0) continue
+          const paths = pathIntervalsContaining(doc, handle.id, frame.time)
+          if (paths.length > 0) fail('edit_rejected', '新增关键帧会切断路径端点相邻性', { index, paths })
+        }
+      }
+      state.keyframes = next
+      state.hasKeyframes = true
+      syncEffectiveValue(values, field.def, state)
+      commands.push(field.target === 'object'
+        ? { kind: 'object.setKeyframes', clipKey: handle.key, path: field.def.key, keyframes: cloneFrames(next) }
+        : { kind: 'extension.setKeyframes', clipKey: handle.key, extensionId: field.extensionId as string,
+            path: field.def.key, keyframes: cloneFrames(next) })
+      const fixed = { hasValue: state.hasValue, ...(state.hasValue ? { value: state.value } : {}) }
+      results.push({ index, kind, fieldPath, pathText: field.pathText, oldValue: fixed, newValue: fixed,
+        keyframeCount: next.length })
+      continue
     }
     const rawAtSeconds = raw.atSeconds
     if (typeof rawAtSeconds !== 'number' || !Number.isFinite(rawAtSeconds) || rawAtSeconds < 0) {
@@ -2044,21 +2108,87 @@ function objectSchema(deps: AutomationHandlerDeps, params: Record<string, unknow
   }
 }
 
+function resolveObjectEditTarget(deps: AutomationHandlerDeps, summary: DocumentSummary, target: string): ClipHandle {
+  const { doc, registry } = deps.documents.store
+  if (doc === null) fail('document_not_open', '当前没有打开的脚本')
+  return resolveClipTarget(doc, registry, summary.docId as string, target)
+}
+
+function objectEntriesToOperations(raw: unknown, schema: ClipSchema): unknown[] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_OPERATIONS) {
+    fail('invalid_params', 'objects 必须是非空数组', { max: MAX_OPERATIONS })
+  }
+  return raw.flatMap((entry: unknown, index: number) => {
+    if (!isRecord(entry)) fail('invalid_operation', '对象编辑条目必须是对象', { index })
+    assertParams(entry, ['path', 'value', 'unsetValue', 'keyframes'])
+    const path = requiredString(entry, 'path', 1024)
+    const matches = schema.fields.filter((field) => field.pathText === path)
+    if (matches.length !== 1) fail('field_unsupported', '字段不存在或路径不唯一', { index, path })
+    const fieldPath = matches[0].fieldPath
+    const operations: Record<string, unknown>[] = []
+    if (hasOwn(entry, 'unsetValue')) {
+      if (entry.unsetValue !== true || hasOwn(entry, 'value')) {
+        fail('invalid_operation', 'unsetValue 必须为 true，且不能与 value 并用', { index, path })
+      }
+      operations.push({ kind: 'unsetValue', fieldPath })
+    }
+    if (hasOwn(entry, 'value')) operations.push({ kind: 'setValue', fieldPath, value: entry.value })
+    if (hasOwn(entry, 'keyframes')) {
+      const frames = entry.keyframes
+      if (!isRecord(frames)) fail('invalid_operation', 'keyframes 必须是对象', { index, path })
+      if (frames.mode === 'replace') {
+        assertParams(frames, ['mode', 'frames'])
+        operations.push({ kind: 'replaceKeyframes', fieldPath, frames: frames.frames })
+      } else if (frames.mode === 'patch') {
+        assertParams(frames, ['mode', 'operations'])
+        if (!Array.isArray(frames.operations) || frames.operations.length === 0 || frames.operations.length > MAX_OPERATIONS) {
+          fail('invalid_operation', '关键帧 patch 必须包含 1..256 条操作', { index, path })
+        }
+        for (const frame of frames.operations) {
+          if (!isRecord(frame)) fail('invalid_operation', '关键帧操作必须是对象', { index, path })
+          if (frame.op === 'upsert') {
+            assertParams(frame, ['op', 'time', 'value'])
+            operations.push({ kind: 'upsertKeyframe', fieldPath, atSeconds: frame.time, value: frame.value })
+          } else if (frame.op === 'delete') {
+            assertParams(frame, ['op', 'time'])
+            operations.push({ kind: 'removeKeyframe', fieldPath, atSeconds: frame.time })
+          } else {
+            fail('invalid_operation', '关键帧操作必须为 upsert 或 delete', { index, path })
+          }
+        }
+      } else {
+        fail('invalid_operation', 'keyframes.mode 必须为 replace 或 patch', { index, path })
+      }
+    }
+    if (operations.length === 0) fail('invalid_operation', '对象编辑条目缺少修改内容', { index, path })
+    return operations
+  })
+}
+
 function objectEdit(deps: AutomationHandlerDeps, params: Record<string, unknown>): unknown {
-  assertParams(params, ['documentId', 'clipRef', 'expectedRevision', 'schemaRevision', 'operations'])
+  assertParams(params, ['documentId', 'clipRef', 'clipId', 'expectedRevision', 'schemaRevision', 'operations', 'objects'])
   const documentId = requiredString(params, 'documentId', 256)
-  const clipRef = requiredString(params, 'clipRef', 2048)
-  const expectedRevision = requiredInteger(params, 'expectedRevision', 0)
-  const schemaRevision = requiredString(params, 'schemaRevision', 512)
-  const rawOperations = params.operations
+  const expectedRevision = hasOwn(params, 'expectedRevision') ? requiredInteger(params, 'expectedRevision', 0) : undefined
+  const summary = requireDocument(deps.documents, documentId, expectedRevision)
+  const direct = hasOwn(params, 'clipId')
+  if (direct && (hasOwn(params, 'clipRef') || hasOwn(params, 'operations'))) {
+    fail('invalid_params', 'clipId 和 objects 必须一起使用')
+  }
+  if (!direct && (hasOwn(params, 'objects') || expectedRevision === undefined || !hasOwn(params, 'schemaRevision'))) {
+    fail('invalid_params', 'clipRef 编辑须提供 operations、expectedRevision 和 schemaRevision')
+  }
+  const handle = direct
+    ? resolveObjectEditTarget(deps, summary, requiredString(params, 'clipId', 2048))
+    : resolveClipRef(deps.documents, summary, requiredString(params, 'clipRef', 2048))
+  const clipRef = clipRefOf(summary, handle)
+  const schema = clipSchemaOf(deps, handle)
+  const schemaRevision = optionalString(params, 'schemaRevision', 512)
+  const rawOperations = direct ? objectEntriesToOperations(params.objects, schema) : params.operations
   if (!Array.isArray(rawOperations) || rawOperations.length === 0 || rawOperations.length > MAX_OPERATIONS) {
     fail('invalid_params', `operations 必须是 1..${MAX_OPERATIONS} 条数组`, { param: 'operations' })
   }
 
-  const summary = requireDocument(deps.documents, documentId, expectedRevision)
-  const handle = resolveClipRef(deps.documents, summary, clipRef)
-  const schema = clipSchemaOf(deps, handle)
-  if (schema.schemaRevision !== schemaRevision) {
+  if (schemaRevision !== undefined && schema.schemaRevision !== schemaRevision) {
     fail('schema_conflict', 'schemaRevision 已过期（活动字段目录或片段类型已变化）', {
       expectedSchemaRevision: schemaRevision,
       schemaRevision: schema.schemaRevision,
@@ -2082,7 +2212,7 @@ function objectEdit(deps: AutomationHandlerDeps, params: Record<string, unknown>
     documentId,
     clipRef,
     clipId: handle.id ?? null,
-    previousRevision: expectedRevision,
+    previousRevision: summary.revision,
     revision: after.revision,
     schemaRevision: schema.schemaRevision,
     applied: prepared.results.length,
@@ -2363,6 +2493,13 @@ async function dispatch(
       return registryQuery(deps, request.params)
     case 'nearby_entities':
       return nearbyEntities(deps, request.params)
+    case 'field_schema':
+    case 'registry_search':
+    case 'player_state':
+      return runQueryTool(deps, request.method, request.params)
+    case 'script_read':
+    case 'script_edit':
+      return runDocumentTool(deps, request.method, request.params)
     default:
       fail('unknown_method', `未知方法: ${request.method}`, { method: request.method })
   }
@@ -2398,7 +2535,7 @@ export function createAutomationHandler(deps: AutomationHandlerDeps): Automation
         const result = await dispatch(deps, request)
         return success(requestTarget(request), result)
       } catch (error) {
-        if (error instanceof AutomationError) {
+        if (error instanceof AutomationError || error instanceof QueryToolError || error instanceof DocumentToolError) {
           return failure(request.requestId, error.code, error.message, error.details)
         }
         return failure(

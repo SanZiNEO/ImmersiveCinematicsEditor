@@ -703,6 +703,17 @@ function preferencesLanguage() {
   return preferences !== null && preferences.language === 'en_us' ? 'en_us' : 'zh_cn'
 }
 
+/**
+ * 界面偏好：启动编辑器时自动启动本机 MCP。默认关闭；只有 preferences v1 的
+ * `settings.mcpAutoStart === true` 才生效。环境变量自动启动入口仍独立保留。
+ */
+function preferencesMcpAutoStart() {
+  const preferences = readPreferencesFile()
+  if (preferences === null || preferences.version !== 1) return false
+  const settings = isPlainObject(preferences.settings) ? preferences.settings : null
+  return settings !== null && settings.mcpAutoStart === true
+}
+
 function approveShellPath(raw) {
   if (typeof raw !== 'string' || raw.length === 0) return
   try {
@@ -2160,12 +2171,14 @@ app.whenReady().then(() => {
 
   // 本机 MCP 服务：传输常驻，页面握手 IPC 在创建窗口前注册，
   // 因此已在运行的 renderer 先 install 再点击启动也能得到 ready。
-  // 调试环境变量保留自动启动入口；HTTP 凭证始终是 transport 内每实例随机 Bearer。
+  // 调试环境变量保留自动启动入口；HTTP 凭证是 transport 持久化复用的 Bearer。
+  // 用户偏好 `settings.mcpAutoStart`（默认关闭）在下次启动时与调试入口一起生效；
+  // 固定端口 / 鉴权逻辑不变。
   automationTransport = createAutomationTransport({
     userDataDir: userDataDir(),
     isTrustedSender: (event) => isMainSender(event),
   })
-  if (isAutomationEnabled()) {
+  if (isAutomationEnabled() || preferencesMcpAutoStart()) {
     // start() 把 listen 失败收进 McpStatus；这里转成 stderr，保留调试自动启动的可见性。
     automationTransport.start().then((mcpState) => {
       if (mcpState.state === 'error') {

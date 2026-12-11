@@ -106,6 +106,21 @@ export class ClipRegistry {
   private sequence = 0
   private generation = 0
 
+  forkFor(doc: ScriptDoc): ClipRegistry {
+    const fork = new ClipRegistry()
+    const preferred = new Map<string, string>()
+    fork.sequence = this.sequence
+    fork.generation = this.generation
+    for (const [key, record] of this.records) {
+      fork.records.set(key, record)
+      if (record.generation === this.generation) {
+        preferred.set(locationKey(record.inline, record.trackIndex, record.clipIndex), key)
+      }
+    }
+    fork.sync(doc, { preferred })
+    return fork
+  }
+
   /**
    * 与文档同步：为所有片段分配 / 保持 `clipKey`。
    *

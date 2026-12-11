@@ -118,6 +118,16 @@ export class ResourceServiceImpl implements ResourceServicePort, MediaResourceSe
     return matchSnapshot(ids, query, limit)
   }
 
+  /**
+   * 当前连接的完整 registry 快照（只读）。
+   *
+   * `null` = 类别不在本连接的快照里。查询方必须自己在完整列表上过滤后再分页，
+   * 不能复用 `registrySnapshotMatches` 的截断结果。
+   */
+  registrySnapshotIds(kind: string): readonly string[] | null {
+    return this.snapshotIds(kind)
+  }
+
   /** 快照替换 / 断线清空时通知；返回取消订阅。 */
   subscribeRegistrySnapshot(listener: () => void): () => void {
     if (typeof listener !== 'function') return () => undefined

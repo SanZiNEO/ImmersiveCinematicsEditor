@@ -15,6 +15,7 @@ import { WORKBENCH_SERVICES_KEY } from '../workbench/host/panelContext.ts'
 import { WorkbenchApp } from '../workbench/app/WorkbenchApp.ts'
 import { cssVarOf } from '../workbench/api/theme.ts'
 import type { ThemeCache, ThemeTokens } from '../workbench/api/theme.ts'
+import type { QueryToolDeps } from '../workbench/app/automation/QueryTools.ts'
 
 /** dev 期调试钩子（仅 `import.meta.env.DEV`）：驱动真实 router / 服务，供 04 实测探针使用。 */
 interface WorkbenchDebugWindow {
@@ -104,6 +105,9 @@ async function boot(): Promise<void> {
   let uninstallAutomation: (() => void) | null = null
   if (automation !== undefined) {
     const { createAutomationHandler } = await import('../workbench/app/automation/AutomationHandler.ts')
+    const queryDeps: QueryToolDeps = {
+      registrySnapshotIds: (kind) => workbench.resources.registrySnapshotIds(kind),
+    }
     const handler = createAutomationHandler({
       host: 'electron',
       documents: workbench.documents,
@@ -127,6 +131,7 @@ async function boot(): Promise<void> {
         return outcome
       },
       applyWorkspaceRoot: (path, create) => workbench.applyWorkspaceRoot(path, create),
+      ...queryDeps,
     })
     uninstallAutomation = automation.install(handler)
   }

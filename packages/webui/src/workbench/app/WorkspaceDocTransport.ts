@@ -90,9 +90,10 @@ export class WorkspaceDocTransport implements DocTransport, ValidationTransport 
     return this.readText(path)
   }
 
-  async save(path: string, doc: JsonObject): Promise<{ path: string }> {
-    await this.workspace.writeScript(path, `${JSON.stringify(doc, null, 2)}\n`)
-    return { path }
+  async save(path: string, doc: JsonObject): Promise<{ path: string; writtenText: string }> {
+    const writtenText = `${JSON.stringify(doc, null, 2)}\n`
+    await this.workspace.writeScript(path, writtenText)
+    return { path, writtenText }
   }
 
   async exists(path: string): Promise<boolean> {

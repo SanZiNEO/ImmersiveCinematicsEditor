@@ -494,6 +494,30 @@ async function checkWorkspaceDocTransport(): Promise<void> {
   check('文档传输：exists 走工作区', await offline.exists('x.json') === true
     && await offline.exists('nope.json') === false)
 
+  await offline.save('resave.json', script('resave'))
+  const documents = new DocumentServiceImpl({
+    catalog: indexCatalog(buildCatalog('verify-05-resave')),
+    transport: offline,
+    diagnostics: new DiagnosticsStore(),
+  })
+  const opened = await documents.open('resave.json')
+  check('工作区保存：打开测试脚本', opened.ok, opened)
+  documents.commit({ kind: 'meta.set', key: 'name', value: 'First Save' })
+  const firstSave = await documents.save()
+  check('工作区保存：首次写入成功', firstSave.ok, firstSave)
+  documents.commit({ kind: 'meta.set', key: 'name', value: 'Second Save' })
+  const secondSave = await documents.save()
+  check('工作区保存：再次写入成功并清除未保存状态', secondSave.ok && !documents.dirty
+    && (await offline.loadRaw('resave.json')).includes('Second Save'), secondSave)
+
+  const externalText = JSON.stringify(script('external'))
+  await workspace.writeScript('resave.json', externalText)
+  documents.commit({ kind: 'meta.set', key: 'name', value: 'Third Save' })
+  const conflict = await documents.save()
+  check('工作区保存：外部改动仍阻止覆盖', !conflict.ok && conflict.reason === 'conflict'
+    && documents.dirty && await offline.loadRaw('resave.json') === externalText, conflict)
+  documents.dispose()
+
   // 新建第二次不覆盖：untitled-1 已存在时给 untitled-2。
   await offline.save('untitled-1.json', doc)
   const second = await offline.newScript()

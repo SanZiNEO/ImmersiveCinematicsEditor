@@ -96,7 +96,7 @@ export interface DocTransport {
   load(path: string): Promise<{ path: string; doc: JsonValue }>
   /** 可选：读原文（冲突检测用；缺失时用 `JSON.stringify(doc)`）。 */
   loadRaw?(path: string): Promise<string>
-  save(path: string, doc: JsonObject): Promise<{ path: string }>
+  save(path: string, doc: JsonObject): Promise<{ path: string; writtenText?: string }>
   validate(doc: JsonObject): Promise<{ ok: boolean; issues: string[] }>
   /**
    * 推送脚本。
@@ -556,7 +556,7 @@ export class DocIo {
     try {
       const saved = await this.transport.save(path, payload)
       this.store.session.currentPath = saved.path
-      this.fingerprint = await this.hash(JSON.stringify(payload))
+      this.fingerprint = await this.hash(saved.writtenText ?? JSON.stringify(payload))
       this.store.markSaved()
       return { ok: true, path: saved.path }
     } catch (error) {

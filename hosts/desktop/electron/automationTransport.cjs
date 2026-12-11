@@ -1,15 +1,15 @@
 /**
  * 本机 MCP 自动化传输（Electron 服务端）。
  *
- * 只监听回环地址，一次启动一个实例：随机 Bearer、固定 POST /v1/call、
+ * 只监听回环地址，一次启动一个实例：持久 Bearer、固定 POST /v1/call、
  * 严格 Host / URL / 来源校验、请求体与待处理队列上限。
  *
  * 请求信封经 preload 的 `automation.install(handler)` 送到页面；页面回执按
  * 页面代次（epoch）隔离：重载 / 崩溃 / 关闭时在途请求立即失败，绝不把
  * 「没有回执」当成成功。
  *
- * 发现描述只写 app userData 下的 automation/ 目录，原子发布；关闭时只删除
- * 本实例自己那一份。token 不进日志。
+ * Bearer 首次生成后写入 userData/automation/token，跨启动复用；发现描述只写
+ * 同一 automation/ 目录，原子发布；关闭时只删除本实例自己那一份。token 不进日志。
  */
 const crypto = require('node:crypto')
 const fs = require('node:fs')
@@ -23,7 +23,10 @@ const PROTOCOL_NAME = 'ic-editor-automation'
 const CALL_PATH = '/v1/call'
 const DESCRIPTOR_DIR = 'automation'
 const DESCRIPTOR_PREFIX = 'instance-'
+const TOKEN_FILE_NAME = 'token'
 const LOOPBACK_HOST = '127.0.0.1'
+/** 固定默认端口；客户端配置跨启动可复用。IC_EDITOR_PORT 可覆盖。 */
+const DEFAULT_PORT = 47825
 
 /** 请求体上限（JSON 信封，包含一组对象修改足够）。 */
 const MAX_BODY_BYTES = 1024 * 1024
@@ -56,13 +59,13 @@ function isAutomationEnabled(env = process.env) {
   return typeof env.IC_EDITOR_TOKEN === 'string' && env.IC_EDITOR_TOKEN.trim() !== ''
 }
 
-/** IC_EDITOR_PORT 缺省 0（随机端口）；非法值同样退回 0，不阻断编辑器启动。 */
+/** IC_EDITOR_PORT 缺省 DEFAULT_PORT；非法值同样退回默认端口，不阻断编辑器启动。 */
 function parsePort(raw) {
-  if (raw === undefined || raw === null) return 0
+  if (raw === undefined || raw === null) return DEFAULT_PORT
   const text = String(raw).trim()
-  if (!/^[0-9]{1,5}$/.test(text)) return 0
+  if (!/^[0-9]{1,5}$/.test(text)) return DEFAULT_PORT
   const port = Number(text)
-  return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : 0
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : DEFAULT_PORT
 }
 
 /** 可展示的失败文本；listen / 描述发布错误不会带 token。 */
@@ -72,6 +75,49 @@ function describeFailure(error) {
   }
   if (typeof error === 'string' && error.trim() !== '') return error
   return '未知错误'
+}
+
+const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,}$/
+
+/**
+ * 读取持久 Bearer；不存在时生成一次并落盘（0600）。
+ * 文件损坏或不可写时退回进程内随机 token，保证编辑器仍能启动。
+ */
+function loadOrCreateToken(file, logger) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    try {
+      const existing = fs.readFileSync(file, 'utf8').trim()
+      if (TOKEN_PATTERN.test(existing)) return existing
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+
+    const next = crypto.randomBytes(32).toString('base64url')
+    try {
+      const fd = fs.openSync(file, 'wx', 0o600)
+      try {
+        fs.writeSync(fd, `${next}\n`)
+      } finally {
+        fs.closeSync(fd)
+      }
+      return next
+    } catch (error) {
+      if (error?.code === 'EEXIST') {
+        const existing = fs.readFileSync(file, 'utf8').trim()
+        if (TOKEN_PATTERN.test(existing)) return existing
+        // 已有文件内容损坏：原子覆盖，避免每次启动都退化成临时 token。
+        const tempPath = `${file}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`
+        fs.writeFileSync(tempPath, `${next}\n`, { encoding: 'utf8', mode: 0o600 })
+        fs.renameSync(tempPath, file)
+        return next
+      }
+      throw error
+    }
+  } catch (error) {
+    logger.warn('[automation] 持久 token 不可用，本次使用临时 token', error)
+    return crypto.randomBytes(32).toString('base64url')
+  }
 }
 
 function errorEnvelope(requestId, code, message) {
@@ -189,7 +235,7 @@ function createAutomationTransport(options) {
   const env = options.env ?? process.env
   const logger = options.logger ?? console
 
-  const token = crypto.randomBytes(32).toString('base64url')
+  const token = loadOrCreateToken(path.join(userDataDir, DESCRIPTOR_DIR, TOKEN_FILE_NAME), logger)
   const instanceId = crypto.randomBytes(8).toString('hex')
   const descriptorPath = path.join(
     userDataDir,

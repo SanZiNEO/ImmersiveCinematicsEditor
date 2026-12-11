@@ -9,7 +9,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import type { McpStatus } from '../api/host.ts'
-import { useHost, useI18n } from './useWorkbench.ts'
+import { useHost, useI18n, usePreferences } from './useWorkbench.ts'
 import WorkbenchDialog from './WorkbenchDialog.vue'
 
 const emit = defineEmits<{ close: [] }>()
@@ -17,6 +17,7 @@ const emit = defineEmits<{ close: [] }>()
 const i18n = useI18n()
 const host = useHost()
 const mcp = host.mcp
+const preferences = usePreferences()
 
 const status = ref<McpStatus | null>(null)
 const statusError = ref('')
@@ -25,6 +26,11 @@ const busy = ref<'start' | 'stop' | 'config' | null>(null)
 const refreshing = ref(false)
 const configText = ref('')
 const copied = ref(false)
+const autoStart = ref(preferences.get().settings.mcpAutoStart === true)
+
+const unsubscribePreferences = preferences.subscribe((next) => {
+  autoStart.value = next.settings.mcpAutoStart === true
+})
 
 let disposed = false
 let sequence = 0
@@ -131,6 +137,15 @@ async function copyConfig(): Promise<void> {
   }
 }
 
+function setAutoStart(event: Event): void {
+  const checked = event.target instanceof HTMLInputElement ? event.target.checked : false
+  preferences.patch({
+    settings: { ...preferences.get().settings, mcpAutoStart: checked },
+  })
+  autoStart.value = checked
+  void preferences.flush()
+}
+
 onMounted(() => {
   void refresh()
   if (mcp !== undefined) {
@@ -142,6 +157,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  unsubscribePreferences()
   if (timer !== null) {
     window.clearInterval(timer)
     timer = null
@@ -193,6 +209,18 @@ onBeforeUnmount(() => {
       <p v-if="state === 'running' && status?.ready === false" class="mcp-hint">
         {{ i18n.t('mcp.readyWaiting') }}
       </p>
+
+      <label class="mcp-auto-start">
+        <input
+          type="checkbox"
+          :checked="autoStart"
+          data-mcp-auto-start
+          @change="setAutoStart"
+        />
+        <span>{{ i18n.t('mcp.autoStart') }}</span>
+      </label>
+      <p class="mcp-hint">{{ i18n.t('mcp.autoStartHint') }}</p>
+
       <p v-if="status?.error" class="mcp-error" role="alert" data-mcp-error>{{ status.error }}</p>
       <p v-if="statusError !== ''" class="mcp-error" role="alert">{{ statusError }}</p>
       <p v-if="actionError !== ''" class="mcp-error" role="alert">{{ actionError }}</p>
@@ -298,6 +326,14 @@ onBeforeUnmount(() => {
 .mcp-button:disabled { opacity: 0.5; cursor: default; }
 .mcp-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .mcp-primary { font-weight: 600; }
+.mcp-auto-start {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  cursor: pointer;
+}
+.mcp-auto-start input { accent-color: var(--accent); }
 .mcp-hint {
   margin: 0;
   color: var(--text-muted);

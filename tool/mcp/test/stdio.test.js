@@ -11,13 +11,19 @@ const TOKEN = 'stdio-instance-token';
 const TOOL_NAMES = [
   'clip_inspect',
   'editor_context',
+  'field_schema',
   'nearby_entities',
   'object_edit',
   'object_schema',
+  'player_state',
+  'pose_calculate',
   'registry_query',
+  'registry_search',
   'schema_query',
+  'script_edit',
   'script_list',
   'script_open',
+  'script_read',
   'script_save',
   'workspace_open',
 ];
@@ -102,6 +108,29 @@ async function startSession(t, host) {
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+test('forwards batched edits and returns structured results', async (t) => {
+  const receipt = { documentId: 'intro', revision: 4, applied: 1, results: [] };
+  const host = await startHost(t, (_req, res, body) => success(res, body.requestId, receipt));
+  const { client } = await startSession(t, host);
+  const objects = [{ path: 'yaw', keyframes: { mode: 'replace', frames: [{ time: 0, value: 90 }] } }];
+  const edit = await client.callTool({ name: 'object_edit', arguments: { documentId: 'intro', clipId: 'clip_1', objects } });
+  assert.deepEqual(edit.structuredContent, receipt);
+  assert.deepEqual(host.requests[0].body.params, { documentId: 'intro', clipId: 'clip_1', objects });
+
+  const malformed = await client.callTool({ name: 'script_edit', arguments: {
+    documentId: 'intro', operations: [{ op: 'clip.add', trackId: 'CAMERA#0', duration: 5 }],
+  } });
+  assert.equal(malformed.isError, true);
+  assert.equal(host.requests.length, 1);
+
+  const geometry = await client.callTool({ name: 'pose_calculate', arguments: {
+    operations: [{ op: 'look_at', from: { x: 0, y: 0, z: 0 }, to: { x: 10, y: 10, z: 0 } }],
+  } });
+  assert.equal(geometry.structuredContent.results[0].yaw, -90);
+  assert.equal(geometry.structuredContent.results[0].pitch, -45);
+  assert.equal(host.requests.length, 1);
+});
 
 test(
   'exposes the tool table over stdio without implicit host requests and preserves host results',

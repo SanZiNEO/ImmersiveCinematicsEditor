@@ -3,7 +3,7 @@
 `ic-editor-mcp` 是 Immersive Cinematics 编辑器的本机 MCP stdio 客户端。它把 MCP 工具调用转发到已经运行的编辑器宿主，不启动编辑器，也不实现宿主侧的文档、工作区或保存逻辑。
 
 - 传输固定为 `POST /v1/call`，只连接本机 `127.0.0.1`。
-- 每次调用携带 Bearer 会话令牌；令牌由宿主按实例生成，本包只从环境变量读取，不生成、不打印、不落盘。
+- 默认端口为 `47825`（可用 `IC_EDITOR_PORT` 覆盖）；令牌由宿主生成一次并持久保存，跨启动复用；本包只从环境变量读取，不生成、不打印、不落盘。
 - 成功时原样返回宿主的 `result`；失败时以 MCP `isError` 返回 `{code, message, details?}`。
 - 不执行命令、不访问网页、不读写宿主工作区文件，也不把宿主错误伪造成成功。
 
@@ -14,7 +14,7 @@
   - Electron 编辑器实例：宿主需在本机回环地址上监听 `POST /v1/call`，实现下表中的方法，并在 `editor_context` 中报告 `host: "electron"`。
   - AUI 编辑器实例：协议相同，`editor_context` 报告 `host: "aui"`；依赖游戏内宿主提供同一套方法与能力表。
 - 宿主桥、工作区授权和编辑命令是宿主侧交付物。本包不包含、也不承诺当前宿主版本已经具备这些能力；桥未启动或方法未实现时，调用会以连接错误或宿主错误返回。
-- `IC_EDITOR_URL`、`IC_EDITOR_TOKEN` 必须来自目标编辑器实例。不同实例的令牌互不通用。
+- `IC_EDITOR_URL`、`IC_EDITOR_TOKEN` 必须来自目标编辑器实例。令牌随编辑器安装持续有效，无需每次启动重配。
 
 ### 环境变量
 
@@ -88,6 +88,33 @@ npm install -g ./ic-editor-mcp-0.1.0.tgz
 本包当前不以公共 npm 发布物为前提，不要依赖 `npx ic-editor-mcp` 从 registry 拉取。
 
 ## 工具
+
+### 桌面版编辑流程
+
+在「MCP 服务器」对话框勾选「启动编辑器时自动启动 MCP」，下次打开桌面版时生效。仍可手动启停。默认端口和令牌在同一用户数据目录下跨启动复用。
+
+1. 用 `script_open` 打开脚本，或从 `editor_context` 获取当前文档的 `documentId`。
+2. 用 `script_read` 选择 `timeline`、`meta`、`triggers` 或 `clip`。时间线返回轨道 ID 和片段目标。匿名或重名片段使用回执里的 `clipTarget`。
+3. 用 `script_edit` 批量修改轨道、片段、meta 和触发器。可用操作是 `track.add`、`track.update`、`track.remove`、`clip.add`、`clip.update`、`clip.remove`、`meta.set`、`meta.unset`、`trigger.add`、`trigger.update`、`trigger.remove`。创建结果返回新 ID。非空轨道须先清空再删除。
+4. 用 `field_schema` 按需查询单个字段，例如 `{"domain":"object","trackType":"CAMERA","field":"yaw"}`。用 `object_edit` 按片段目标批量修改静态值、整组替换关键帧，或用 `patch` 单独增改删关键帧。关键帧的时间从片段起点算起。
+5. 用最后一次编辑返回的 `revision` 调用 `script_save`。编辑修改内存中的文档，保存才写入脚本文件。为避免覆盖读取后发生的编辑，可以把读取返回的修订传给写入工具的 `expectedRevision`。
+
+`object_edit` 示例，使用实际文档和片段 ID 替换示例中的值。
+
+```json
+{
+  "documentId": "intro",
+  "clipId": "clip_1",
+  "objects": [
+    { "path": "position.y", "value": 2 },
+    { "path": "yaw", "keyframes": { "mode": "replace", "frames": [{ "time": 0, "value": 0 }, { "time": 5, "value": 90 }] } }
+  ]
+}
+```
+
+`registry_search` 支持按 `kind`、`namespace` 和 `query` 筛选。用 `mode: "namespaces"` 查询命名空间及匹配数量，或直接用 `mode: "ids"` 查询按命名空间分组的短 ID。使用 `limit` 和 `offset` 翻页。`player_state` 从连接的游戏读取玩家维度和脚底坐标，不返回朝向。
+
+`pose_calculate` 接收一组 `operations`，支持 `look_at`（`from`、`to`）、`direction`（`yaw`、`pitch`）及 `offset`（`pose`、`forward`、`right`、`up`）。角度单位为度，偏移使用水平基准轴，向上为世界 +Y。
 
 所有工具参数都由 Zod 严格校验：顶层和嵌套的未知字段会被拒绝，参数序列化后不得超过 1 MiB。校验失败返回 `invalid_params` 及字段级问题，不会发往宿主。
 
